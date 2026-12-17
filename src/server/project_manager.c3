@@ -23,6 +23,7 @@ fn void ProjectManager.init(&self, Allocator allocator)
 	self.allocator = allocator;
 	self.projects.init(allocator);
 	self.shared_files = context::create(allocator);
+	self.shared_files.compact_literal_lists = true;
 	self.default_project.init(allocator, self.shared_files);
 	self.active_project = null;
 }

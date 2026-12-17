@@ -1324,6 +1324,12 @@ fn Node* parse_initializer_list_expr(ContextScope scope) => @pool()
 		return node;
 	}
 
+	if (consume(ctx, LITERAL_LIST))
+	{
+		expect(ctx, node, RBRACE);
+		return node;
+	}
+
 	List{Node*} exprs;
 	exprs.tinit();
 

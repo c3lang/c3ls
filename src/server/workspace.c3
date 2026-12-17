@@ -65,6 +65,7 @@ fn void LspWorkspace.init(&self, Allocator allocator)
 {
 	self.allocator = allocator;
 	self.ctx = context::create(allocator);
+	self.ctx.compact_literal_lists = true;
 	self.diagnostics.init(allocator);
 	self.c3c_diagnostics.init(allocator);
 }

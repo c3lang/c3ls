@@ -179,6 +179,8 @@ enum TokenKind : char (TokenTraits traits)
 	FLOAT_DECIMAL_LITERAL { { .is_float_literal } },
 	<* 0x23.2p-2a *>
 	FLOAT_HEX_LITERAL     { { .is_float_literal } },
+	<* 0x01, 2, 3.0 *>
+	LITERAL_LIST          { {} },
 	<* foo *>
 	IDENT                 { { .is_identifier } },
 	<* '@' *>

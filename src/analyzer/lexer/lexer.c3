@@ -591,8 +591,69 @@ fn Token Lexer.emit(&self, TokenKind kind, String value)
 	};
 }
 
+const COMPACT_LITERAL_LIST_MIN @local = 512;
+
+struct LiteralRun @local
+{
+	sz first;
+	uint count;
+	bool want_number;
+	Token last;
+	Token skipped;
+	sz comments;
+}
+
+// Collapses `{ number, ... }` runs >= COMPACT_LITERAL_LIST_MIN into one LITERAL_LIST token; returns false to skip pushing `t`.
+fn bool track_literal_run(Lexer* self, LiteralRun* run, Token t) @local
+{
+	bool long_run = run.count >= COMPACT_LITERAL_LIST_MIN;
+	bool is_num = run.want_number && (t.kind.is_int_literal() || t.kind.is_float_literal());
+	bool is_comma = run.count > 0 && !run.want_number && t.kind == COMMA;
+	if (is_num || is_comma)
+	{
+		if (is_num) run.count++;
+		run.want_number = is_comma;
+		run.last = t;
+		if (!long_run) return true;
+		if (!run.skipped.value.ptr)
+		{
+			run.skipped = t;
+			run.comments = self.comments.size;
+		}
+		return false;
+	}
+	if (long_run && t.kind == RBRACE)
+	{
+		Token first = self.tokens[run.first];
+		sz start = first.value.ptr - self.buffer.ptr;
+		sz end = run.last.value.ptr + run.last.value.len - self.buffer.ptr;
+		self.tokens[run.first] = {
+			.kind = LITERAL_LIST,
+			.range = { first.range.start, run.last.range.end },
+			.value = self.buffer[start:end - start],
+		};
+		self.tokens.size = run.first + 1;
+		*run = {};
+		return true;
+	}
+	if (run.skipped.value.ptr)
+	{
+		self.index = (int)(run.skipped.value.ptr - self.buffer.ptr);
+		self.location = run.skipped.range.start;
+		self.current = self.buffer[self.index];
+		self.comments.size = run.comments;
+		*run = {};
+		return false;
+	}
+	*run = {};
+	if (t.kind == LBRACE) *run = { .first = self.tokens.size + 1, .want_number = true };
+	return true;
+}
+
 fn void tokenize(Lexer* lexer)
 {
+	LiteralRun run;
+	bool compact = lexer.ctx.compact_literal_lists;
 	while (true)
 	{
 		Token t = next(lexer);
@@ -601,6 +662,7 @@ fn void tokenize(Lexer* lexer)
 			lexer.comments.push({ t.range, t.kind });
 			if (!lexer.emit_comments) continue;
 		}
+		if (compact && !track_literal_run(lexer, &run, t)) continue;
 		lexer.tokens.push(t);
 		if (t.kind == EOF) break;
 		if (t.kind == DOCS_START) lex_contract(lexer);

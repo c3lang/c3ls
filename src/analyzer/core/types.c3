@@ -76,6 +76,7 @@ struct AnalyzerContext
 	<* Features enabled for `target`, which `@feat` conditions are evaluated against. *>
 	String[] features;
 	int error_count;
+	bool compact_literal_lists;
 }
 
 struct ParseContext
