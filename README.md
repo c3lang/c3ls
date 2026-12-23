@@ -61,7 +61,7 @@ Code between `// c3fmt off` and `// c3fmt on` is left as written.
 
 ### bindgen flags
 
-* `--bindgen <header.h|directory>`: generate C3 bindings from a C header file ir a directory.
+* `--bindgen <header.h|directory>`: generate C3 bindings from a C header file or a directory.
 * `-o, --output <path>`: output file path (.c3 or .c3i) for bindings.
 * `-m, --module <name>`: module name for generated bindings.
 * `--type-prefix <prefix>`: type prefix for generated types (e.g. `RL`).
