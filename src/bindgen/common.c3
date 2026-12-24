@@ -1,7 +1,5 @@
 module lsp::bindgen;
-
-import std;
-import analyzer::core::constants;
+import std, analyzer;
 
 const sz MAX_MODULE_NAME_LEN = 31;
 const sz MAX_IDENTIFIER_LEN = 127;
@@ -12,7 +10,6 @@ const sz MAX_IDENTIFIER_LEN = 127;
 struct BindgenOptions
 {
 	String header_path;
-	String target_dir;
 	String output_path;
 	String module_name;
 	String type_prefix;
@@ -22,7 +19,18 @@ struct BindgenOptions
 	String vfs_overlay;
 	bool has_windows_kit;
 	String[] include_dirs;
+	<* Guessed directories, searched after the system ones so that they never hide a header. *>
+	String[] fallback_include_dirs;
 	String[] defines;
+}
+
+<*
+ Size and alignment of a type, in bytes.
+*>
+struct TypeLayout
+{
+	sz size;
+	uint alignment;
 }
 
 <*
@@ -31,8 +39,7 @@ struct BindgenOptions
 struct CParam
 {
 	String name;
-	String c_type;
-	String c3_type;
+	Type* type;
 	bool is_noalias;
 }
 
@@ -41,13 +48,12 @@ struct CParam
 *>
 struct CFunction
 {
-	String c_name;
+	<* The name the linker knows it by. *>
+	String symbol;
 	String c3_name;
-	String ret_type_c;
-	String ret_type_c3;
+	Type* ret_type;
 	List{CParam} params;
 	bool is_variadic;
-	String comment;
 }
 
 <*
@@ -57,14 +63,29 @@ struct CField
 {
 	String c_name;
 	String c3_name;
-	String c_type;
-	String c3_type;
+	Type* type;
 	int bit_width;
-	int bit_offset;
-	int storage_unit; // Index of the bitfield's storage unit in its record under MS layout.
-	int storage_bits; // Width of that storage unit, the declared type's; 0 under SysV layout.
-	uint alignment; // Emitted as the member's @align; 0 when the C3 default matches C.
-	String comment;
+	<* Bitfields: bits from the start of the record. *>
+	sz bit_offset;
+	<* Bytes from the start of the record. For the first of adjacent bitfields, where their bitstruct starts. *>
+	sz offset;
+	<* For the first of adjacent bitfields, the type of their bitstruct; null if it would be empty. *>
+	Type* bitstruct_type;
+	<* The `@align` it needs to be where C has it; 0 for none. *>
+	uint alignment;
+}
+
+<*
+ A C type without a C3 one.
+*>
+struct CStoredType
+{
+	String c_name;
+	String c3_name;
+	<* Whether C passes it by value as C3 does a vector of its size. *>
+	bool is_vector;
+	<* Whether C passes it by value as C3 does its declaration. *>
+	bool is_passable;
 }
 
 <*
@@ -72,17 +93,20 @@ struct CField
 *>
 struct CStruct
 {
-	String c_name;
+	<* What C declares it as. *>
+	Type* declared;
 	String c3_name;
 	bool is_union;
 	bool is_opaque;
-	bool is_bitfield;
+	<* Whether clang gave its size and the offsets of its fields. *>
+	bool has_layout;
+	TypeLayout layout;
+	<* What it needs to have the layout of C: `@packed`, and an `@align` or 0 for none. *>
 	bool is_packed;
-	bool has_aligned_field;
 	uint alignment;
-	String c_object; // C expression of an object of this record, naming its fields in clang probes; empty if unnameable.
+	<* C expression of an object of this record, naming its fields in clang probes; empty if unnameable. *>
+	String c_object;
 	List{CField} fields;
-	String comment;
 }
 
 <*
@@ -92,9 +116,7 @@ struct CEnumVariant
 {
 	String c_name;
 	String c3_name;
-	long value;
-	bool has_explicit_value;
-	String comment;
+	int128 value;
 }
 
 <*
@@ -102,13 +124,13 @@ struct CEnumVariant
 *>
 struct CEnum
 {
-	String c_name;
+	<* What C declares it as; null for an enum without any name. *>
+	Type* declared;
 	String c3_name;
 	bool is_constdef;
 	bool is_inline;
-	String backing_type;
+	Type* backing_type;
 	List{CEnumVariant} variants;
-	String comment;
 }
 
 <*
@@ -118,22 +140,19 @@ struct CTypedef
 {
 	String c_name;
 	String c3_name;
-	String underlying_c;
-	String underlying_c3;
-	bool is_func_ptr;
+	Type* type;
 	bool is_simd;
-	String comment;
 }
 
 <*
- Preprocessor constant (#define).
+ Constant of a macro, a variable or an unnamed enum.
 *>
 struct CConstant
 {
+	String c_name;
 	String name;
 	String value;
 	String c3_type;
-	String comment;
 }
 
 <*
@@ -141,11 +160,11 @@ struct CConstant
 *>
 struct CVariable
 {
-	String c_name;
+	<* The name the linker knows it by. *>
+	String symbol;
 	String c3_name;
-	String c_type;
-	String c3_type;
-	String comment;
+	Type* type;
+	bool is_thread_local;
 }
 
 <*
@@ -159,18 +178,54 @@ struct CTranslationUnit
 	List{CStruct} structs;
 	List{CVariable} variables;
 	List{CFunction} functions;
-	HashSet{String} underscored_tags;
-	int c_long_bits; // Width of C long on the target, which sizes long bitfield storage.
-	bool ms_bitfields; // Bitfields are laid out as MSVC does, which Windows targets use.
+	<* The C type that each C3 type name was given to. *>
+	HashMap{String, Type*} name_owners;
+	Lookup types;
+	<* What every typedef of the translation unit names, by C name. *>
+	HashMap{String, Type*} c_typedefs;
+	<* C3 types given to unnamed records, by clang's spelling. *>
+	HashMap{String, Type*} unnamed_types;
+	<* The tags of every named record and enum of the translation unit. *>
+	HashSet{String} tags;
+	<* The types of `declared_type` that are declared in C3. *>
+	HashSet{Type*} declared_types;
+	<* Clang's declarations of the `static const` variables. *>
+	List{ClangNode*} static_constants;
+	<* The types of `declared_type` the mapped types refer to, in order of first use. *>
+	OrderedSet{Type*} referenced_types;
+	String type_prefix;
+	<* What the target puts before every C name to get its symbol. *>
+	String symbol_prefix;
+	sz int_size;
+	sz double_size;
+	<* The C types of `sizeof` and of a pointer difference on the target. *>
+	String size_type;
+	String difference_type;
+	<* Whether a C `long double` is larger than any C3 float. *>
+	bool has_wide_long_double;
+	<* Whether a C `long double` is a 128-bit IEEE float. *>
+	bool has_quad_long_double;
+	<* Whether C passes 128-bit IEEE floats by value as C3 does a vector of 16 bytes. *>
+	bool has_quad_vectors;
+	<* Whether C3 has no `CVaList` for the target. *>
+	bool lacks_va_list;
+	<* C types that C3 has none for and that are declared as their bytes. *>
+	List{CStoredType} stored_types;
+	<* The answers of `is_unpassable`, by C3 name. *>
+	HashMap{String, bool} unpassable_types;
+	<* Layouts of C3 types on the target, by name. *>
+	HashMap{String, TypeLayout} type_layouts;
+	<* Whether enums are always `int`, as for MSVC. *>
+	bool has_int_enums;
 }
 
 macro bool @is_container($Type) @local
 {
-	return $Type::is_generic(List) ||| $Type::is_generic(HashMap) ||| $Type::is_generic(HashSet);
+	return $Type::is_generic(List) ||| $Type::is_generic(HashMap) ||| $Type::is_generic(HashSet) ||| $Type::is_generic(OrderedSet);
 }
 
 <*
- Initializes every List, HashMap and HashSet member of `*self`.
+ Initializes every collection member of `*self`.
 *>
 macro void @init_containers(self, Allocator allocator)
 {
@@ -182,7 +237,7 @@ macro void @init_containers(self, Allocator allocator)
 }
 
 <*
- Frees every List, HashMap and HashSet member of `*self`.
+ Frees every collection member of `*self`.
 *>
 macro void @free_containers(self)
 {
@@ -193,45 +248,52 @@ macro void @free_containers(self)
 	$endforeach
 }
 
-fn void CTranslationUnit.init(&self, Allocator allocator) => @init_containers(self, allocator);
-
-fn void CTranslationUnit.free(&self) => @free_containers(self);
-
-<*
- Adds the C3 names of the selected declaration kinds to `names`.
-*>
-fn void CTranslationUnit.add_type_names(&self, HashSet{String}* names, bool structs = true, bool enums = true, bool typedefs = true)
+fn void CTranslationUnit.init(&self, Allocator allocator)
 {
-	if (structs)
-	{
-		foreach (&st : self.structs) names.add(st.c3_name);
-	}
-	if (enums)
-	{
-		foreach (&e : self.enums) names.add(e.c3_name);
-	}
-	if (typedefs)
-	{
-		foreach (&td : self.typedefs) names.add(td.c3_name);
-	}
+	@init_containers(self, allocator);
+	self.types.init(allocator, { .os = os::current(), .arch = arch::current() });
+	self.int_size = 4;
+	self.double_size = 8;
+	self.size_type = "unsigned long";
+	self.difference_type = "long";
+	foreach (type : TARGET_TYPES) self.type_layouts.set(type.c3_name, type.layout);
+}
+
+fn void CTranslationUnit.free(&self)
+{
+	@free_containers(self);
+	self.types.free();
 }
 
 <*
- Name of the shared SIMD typedef for `count` elements of `element_c3`, registering it on first use.
+ Adds the C3 names of the declared types to `names`.
 *>
-fn String CTranslationUnit.simd_type(&self, Allocator allocator, String element_c3, sz count, String type_prefix)
+fn void CTranslationUnit.add_type_names(&self, HashSet{String}* names, bool typedefs = true)
 {
-	String name = sanitize_c3_type_name(allocator, string::tformat("Simd%sx%d", capitalize_ascii(tmem, element_c3), count), type_prefix);
+	foreach (&stored : self.stored_types) names.add(stored.c3_name);
+	foreach (&st : self.structs) names.add(st.c3_name);
+	foreach (&e : self.enums) names.add(e.c3_name);
+	if (typedefs) foreach (&td : self.typedefs) names.add(td.c3_name);
+}
+
+<*
+ The shared SIMD typedef for `length` elements of type `element`, registering it on first use.
+*>
+fn Type* CTranslationUnit.simd_type(&self, Type* element, String length)
+{
+	String element_name = capitalize_ascii(tmem, string::tformat("%s", element));
+	String name = self.c3_type_name(tmem, self.unnamed_type(string::tformat("Simd%sx%s", element_name, length)));
+	Type* type = self.named_type(name);
 	if (!self.has_type_name(name))
 	{
 		self.typedefs.push({
-			.c_name = name,
-			.c3_name = name,
-			.underlying_c3 = string::format(allocator, "%s[<%d>]", element_c3, count),
+			.c_name = type.name,
+			.c3_name = type.name,
+			.type = self.types.vector_of(element, length),
 			.is_simd = true
 		});
 	}
-	return name;
+	return type;
 }
 
 fn bool CTranslationUnit.has_type_name(&self, String c3_name)
@@ -247,160 +309,26 @@ fn bool CTranslationUnit.has_type_name(&self, String c3_name)
 *>
 fn String capitalize_ascii(Allocator allocator, String name)
 {
-	if (name.len > 0 && name[0] >= 'a' && name[0] <= 'z')
-	{
-		char[] p = name.copy(allocator);
-		p[0] = (char)(p[0] - 32);
-		return (String)p;
-	}
-	return name;
+	if (name.len == 0 || !name[0].is_lower()) return name;
+	String capitalized = name.copy(allocator);
+	capitalized[0] = name[0].to_upper();
+	return capitalized;
 }
 
+<*
+ `name`, cut to what C3 allows, with a number after it if it is in `seen`, which it is added to.
+*>
 fn String deduplicate_name(HashSet{String}* seen, String name, Allocator allocator)
 {
-	String base = name;
-	if (base.len > MAX_IDENTIFIER_LEN)
+	String base = name[:min(name.len, MAX_IDENTIFIER_LEN)];
+	if (seen.add(base)) return base;
+	for (int counter = 2;; counter++)
 	{
-		base = base[:MAX_IDENTIFIER_LEN];
-	}
-
-	if (seen.add(base))
-	{
-		return base;
-	}
-
-	int counter = 2;
-	while (true)
-	{
-		String suffix = string::format(tmem, "_%d", counter);
-		sz max_base_len = MAX_IDENTIFIER_LEN > suffix.len ? MAX_IDENTIFIER_LEN - suffix.len : (sz)0;
-		String trimmed_base = base.len > max_base_len ? base[:max_base_len] : base;
-		String unique_name = string::format(allocator, "%s%s", trimmed_base, suffix);
-		if (seen.add(unique_name))
-		{
-			return unique_name;
-		}
-		counter++;
+		String suffix = string::tformat("_%d", counter);
+		String unique_name = string::tformat("%s%s", base[:min(base.len, MAX_IDENTIFIER_LEN - suffix.len)], suffix);
+		if (seen.add(unique_name)) return unique_name.copy(allocator);
 	}
 }
-
-fn List{String} clean_c_type_words(String s)
-{
-	List{String} clean_words;
-	clean_words.tinit();
-	String[] words = s.tsplit(" ");
-	foreach (w : words)
-	{
-		String tw = w.trim().trim_right(",;");
-		if (tw.len == 0)
-		{
-			continue;
-		}
-		if (tw == "const" || tw == "volatile" || tw == "__volatile" || tw == "__volatile__")
-		{
-			continue;
-		}
-		if (tw == "restrict" || tw == "__restrict" || tw == "__restrict__")
-		{
-			continue;
-		}
-		if (tw == "_Atomic")
-		{
-			continue;
-		}
-		clean_words.push(tw);
-	}
-	return clean_words;
-}
-
-struct ParenSpan
-{
-	sz open;
-	sz close;
-}
-
-<*
- Positions of the first '(' at or after `from` and its matching ')'.
-*>
-fn ParenSpan? find_paren_span(String s, sz from)
-{
-	sz open = s[from..].index_of_char('(')! + from;
-	int depth;
-	for (sz i = open; i < s.len; i++)
-	{
-		switch (s[i])
-		{
-			case '(': depth++;
-			case ')': if (--depth == 0) return { open, i };
-		}
-	}
-	return NOT_FOUND~;
-}
-
-<*
- Index of the '(' matching the final ')' of `s`.
-*>
-fn sz? last_paren_group_open(String s)
-{
-	if (!s.ends_with(")")) return NOT_FOUND~;
-	int depth;
-	for (sz i = s.len; i > 0; i--)
-	{
-		switch (s[i - 1])
-		{
-			case ')': depth++;
-			case '(': if (--depth == 0) return i - 1;
-		}
-	}
-	return NOT_FOUND~;
-}
-
-<*
- Splits on commas outside (), [] and {}, trimming each part.
-*>
-fn String[] split_top_level_commas(String s)
-{
-	List{String} parts;
-	parts.tinit();
-	int depth;
-	sz start;
-	foreach (i, c : s)
-	{
-		switch (c)
-		{
-			case '(':
-			case '[':
-			case '{':
-				depth++;
-			case ')':
-			case ']':
-			case '}':
-				if (depth > 0) depth--;
-			case ',':
-				if (depth > 0) break;
-				parts.push(s[start:i - start].trim());
-				start = i + 1;
-		}
-	}
-	parts.push(s[start..].trim());
-	return parts.array_view();
-}
-
-<*
- Removes every `keyword(...)` occurrence.
-*>
-fn String strip_paren_attribute(String s, String keyword)
-{
-	while (try idx = s.index_of(keyword))
-	{
-		ParenSpan? span = find_paren_span(s, idx + keyword.len);
-		if (catch span) break;
-		s = string::tformat("%s %s", s[:idx], s[span.close + 1..]).trim();
-	}
-	return s;
-}
-
-fn String strip_clang_attributes(String raw) => strip_paren_attribute(raw, "__attribute__");
 
 <*
  Normalizes a raw string into a valid C3 module identifier.
@@ -420,16 +348,9 @@ fn String sanitize_module_name(Allocator allocator, String raw_name)
 	for (sz i = 0; i < raw_name.len; i++)
 	{
 		char c = raw_name[i];
-		if (c >= 'A' && c <= 'Z')
+		if (c.is_alnum())
 		{
-			sb.append_char((char)(c + 32));
-			last_was_underscore = false;
-			continue;
-		}
-
-		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
-		{
-			sb.append_char(c);
+			sb.append_char(c.to_lower());
 			last_was_underscore = false;
 			continue;
 		}
@@ -449,22 +370,14 @@ fn String sanitize_module_name(Allocator allocator, String raw_name)
 		}
 	}
 
-	String s = sb.str_view();
-	while (s.starts_with("_"))
-	{
-		s = s[1..];
-	}
-	while (s.ends_with("_"))
-	{
-		s = s[:^1];
-	}
+	String s = sb.str_view().trim("_");
 
 	if (s.len == 0)
 	{
 		return "c_lib";
 	}
 
-	if (s[0] >= '0' && s[0] <= '9')
+	if (s[0].is_digit())
 	{
 		s = string::format(allocator, "c_%s", s);
 	}
@@ -476,67 +389,41 @@ fn String sanitize_module_name(Allocator allocator, String raw_name)
 
 	if (s.len > MAX_MODULE_NAME_LEN)
 	{
-		s = s[:MAX_MODULE_NAME_LEN];
-		while (s.ends_with("_"))
-		{
-			s = s[:^1];
-		}
+		s = s[:MAX_MODULE_NAME_LEN].trim_right("_");
 	}
 
 	return s.copy(allocator);
 }
 
 <*
- Converts a C PascalCase or camelCase identifier to idiomatic C3 snake_case.
- Handles uppercase acronym sequences and 2D/3D suffixes matching raylib vendor style.
+ A valid C3 name for the function, variable or member `name`: its words in lowercase, separated by `_`.
 *>
 fn String to_snake_case(Allocator allocator, String name)
 {
-	if (name.len == 0)
-	{
-		return "";
-	}
+	return name.len ? sanitize_identifier(allocator, split_words(name)) : "";
+}
 
-	DString sb;
-	sb.init(allocator);
-
+<*
+ The words of `name` in lowercase, separated by `_`. A dimension stays with its word: `draw_line3d`.
+*>
+fn String split_words(String name) @local
+{
+	DString words;
+	words.tinit();
 	foreach (i, c : name)
 	{
-
-		if (c >= 'A' && c <= 'Z')
+		if (c.is_upper() && i > 0)
 		{
-			bool prev_is_lower = (i > 0 && name[i - 1] >= 'a' && name[i - 1] <= 'z');
-			bool prev_is_digit = (i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9');
-			bool next_is_lower = (i + 1 < name.len && name[i + 1] >= 'a' && name[i + 1] <= 'z');
-			bool prev_is_upper = (i > 0 && name[i - 1] >= 'A' && name[i - 1] <= 'Z');
-			bool is_dimension_suffix = ((c == 'D' || c == 'd') && prev_is_digit);
-
-			if (!is_dimension_suffix)
-			{
-				if (prev_is_lower || (prev_is_digit && next_is_lower) || (prev_is_upper && next_is_lower))
-				{
-					if (sb.len() > 0 && sb.char_at(sb.len() - 1) != '_')
-					{
-						sb.append_char('_');
-					}
-				}
-			}
-
-			sb.append_char((char)(c + 32));
+			char previous = name[i - 1];
+			bool next_is_lower = i + 1 < name.len && name[i + 1].is_lower();
+			bool is_dimension = c == 'D' && previous.is_digit();
+			if (previous.is_lower() || (next_is_lower && previous.is_alnum() && !is_dimension)) words.append_char('_');
 		}
-		else if (c == '-')
-		{
-			sb.append_char('_');
-		}
-		else
-		{
-			sb.append_char(c);
-		}
+		words.append_char(c.is_alnum() ? c.to_lower() : '_');
 	}
-
-	String result = sb.str_view().copy(allocator);
-	return sanitize_identifier(allocator, result);
+	return words.str_view();
 }
+
 
 <*
  Checks if an identifier collides with a C3 reserved keyword.
@@ -544,42 +431,74 @@ fn String to_snake_case(Allocator allocator, String name)
 fn bool is_c3_keyword(String s) => constants::is_keyword(s);
 
 <*
+ `name` with `_` for the characters C allows in names and C3 does not, such as `$` and `é`.
+*>
+fn String c3_name_characters(String name) @local
+{
+	char[] characters = name.tcopy();
+	foreach (&c : characters) if (!c.is_alnum()) *c = '_';
+	return (String)characters;
+}
+
+fn bool is_c3_constant_name(String name)
+{
+	if (name.len == 0 || !name[0].is_upper()) return false;
+	foreach (c : name)
+	{
+		if (!c.is_upper() && !c.is_digit() && c != '_') return false;
+	}
+	return true;
+}
+
+<*
+ A valid C3 constant name for `name`, whose words are separated unless it is one already.
+*>
+fn String c3_constant_name(Allocator allocator, String name)
+{
+	name = is_c3_constant_name(name) ? name : split_words(name);
+	String letters = name.trim_left("_");
+	if (!letters.len) return "_UNUSED";
+	if (letters[0].is_digit()) name = string::tformat("_V%s", letters);
+	return name.to_upper_copy(allocator);
+}
+
+<*
  Sanitizes variable, parameter, or field names to prevent C3 syntax clashes.
  Prevents collision with keywords, primitives, and standard types.
  Guarantees variable names contain at least one valid identifier character after '_'.
 *>
-	fn String sanitize_identifier(Allocator allocator, String name)
+fn String sanitize_identifier(Allocator allocator, String name)
+{
+	if (name.len == 0)
 	{
-		if (name.len == 0)
-		{
-			return "arg";
-		}
-		String s = name;
-		if (s.len > 127)
-		{
-			s = s[:127];
-		}
-
-		String trimmed_lead = s.trim_left("_");
-		if (trimmed_lead.len == 0)
-		{
-			return "_unused";
-		}
-		if (trimmed_lead[0].is_digit())
-		{
-			s = string::format(allocator, "_v%s", trimmed_lead);
-		}
-
-		if (is_c3_keyword(s) || constants::is_primitive(s) || is_c3_type(s) || s == "main")
-		{
-			s = string::format(allocator, "%s_", s);
-		}
-		if (s.len > 127)
-		{
-			s = s[:127];
-		}
-		return s.copy(allocator);
+		return "arg";
 	}
+	String s = name;
+	if (s.len > MAX_IDENTIFIER_LEN)
+	{
+		s = s[:MAX_IDENTIFIER_LEN];
+	}
+
+	String trimmed_lead = s.trim_left("_");
+	if (trimmed_lead.len == 0)
+	{
+		return "_unused";
+	}
+	if (trimmed_lead[0].is_digit())
+	{
+		s = string::format(allocator, "_v%s", trimmed_lead);
+	}
+
+	if (is_c3_keyword(s) || constants::is_primitive(s) || is_c3_type(s) || s == "main")
+	{
+		s = string::format(allocator, "%s_", s);
+	}
+	if (s.len > MAX_IDENTIFIER_LEN)
+	{
+		s = s[:MAX_IDENTIFIER_LEN];
+	}
+	return s.copy(allocator);
+}
 
 <*
  Checks if an identifier is a built-in or std::core::cinterop C3 type.
@@ -593,7 +512,7 @@ fn bool is_c3_type(String s)
 
 	const String[*] CINTEROP_TYPES = {
 		"CChar", "CSChar", "CUChar", "CShort", "CUShort", "CInt", "CUInt",
-		"CLong", "CULong", "CLongLong", "CULongLong", "CBool", "CVaList",
+		"CLong", "CULong", "CLongLong", "CULongLong", "CBool", "CVaList", "CVaListData",
 		"String", "ZString"
 	};
 	foreach (t : CINTEROP_TYPES)
@@ -604,56 +523,6 @@ fn bool is_c3_type(String s)
 		}
 	}
 	return false;
-}
-
-<*
- Width of C long for a clang target triple, or for the host when none is given: 32 bits on
- Windows (LLP64) and 32-bit targets, 64 elsewhere.
-*>
-fn int target_c_long_bits(String target_triple)
-{
-	if (target_triple.len == 0) return CLong::size * 8;
-	if (target_triple.contains("windows") || target_triple.contains("win32")) return 32;
-	foreach (prefix : (String[]){ "i386", "i486", "i586", "i686", "arm-", "armv7", "riscv32", "wasm32" })
-	{
-		if (target_triple.starts_with(prefix)) return 32;
-	}
-	return 64;
-}
-
-<*
- Whether bitfields follow the MS layout, as on Windows targets including MinGW, or SysV otherwise.
-*>
-fn bool target_uses_ms_bitfields(String target_triple)
-{
-	if (target_triple.len == 0) return env::WIN32;
-	return target_triple.contains("windows") || target_triple.contains("win32");
-}
-
-<*
- Returns the bit capacity of a C3 scalar type.
-*>
-fn int type_bit_capacity(String c3_type, int c_long_bits)
-{
-	if (c3_type == "char" || c3_type == "ichar" || c3_type == "bool") return 8;
-	if (c3_type == "short" || c3_type == "ushort") return 16;
-	if (c3_type == "int" || c3_type == "uint") return 32;
-	if (c3_type == "CLong" || c3_type == "CULong") return c_long_bits;
-	if (c3_type == "long" || c3_type == "ulong") return 64;
-	if (c3_type == "uint128" || c3_type == "int128") return 128;
-	return 32;
-}
-
-<*
- Returns the C3 integer backing type for a given bit capacity.
-*>
-fn String capacity_backing_type(int cap)
-{
-	if (cap <= 8) return "char";
-	if (cap <= 16) return "ushort";
-	if (cap <= 32) return "uint";
-	if (cap <= 64) return "ulong";
-	return "uint128";
 }
 
 <*
@@ -685,48 +554,18 @@ fn String map_c_standard_type(String s)
 		case "long int":
 		case "signed long int":        return "CLong";
 		case "unsigned long":
-		case "unsigned long int":      return "CULong";
+		case "unsigned long int":
+		case "long unsigned int":      return "CULong";
 		case "long long":
 		case "signed long long":
 		case "long long int":
 		case "signed long long int":   return "long";
 		case "unsigned long long":
-		case "unsigned long long int": return "ulong";
+		case "unsigned long long int":
+		case "long long unsigned int": return "ulong";
 		case "float":                  return "float";
 		case "double":
 		case "long double":            return "double";
-
-		// C99 Complex types (mapped to 2-element arrays conforming to C ABI)
-		case "_Complex":
-		case "complex":
-		case "_Complex double":
-		case "double _Complex":
-		case "complex double":
-		case "Complex double":
-		case "_Complex long double":
-		case "long double _Complex":
-		case "complex long double":
-		case "Complex long double":    return "double[2]";
-
-		case "_Complex float":
-		case "float _Complex":
-		case "complex float":
-		case "Complex float":          return "float[2]";
-
-		case "_Complex int":
-		case "int _Complex":
-		case "complex int":
-		case "Complex int":            return "int[2]";
-
-		case "_Complex short":
-		case "short _Complex":
-		case "complex short":
-		case "Complex short":          return "short[2]";
-
-		case "_Complex char":
-		case "char _Complex":
-		case "complex char":
-		case "Complex char":           return "char[2]";
 
 		case "_Imaginary float":
 		case "float _Imaginary":       return "float";
@@ -757,28 +596,32 @@ fn String map_c_standard_type(String s)
 		case "uintmax_t":              return "ulong";
 
 		// stddef.h & sys/types.h
-		case "size_t":                 return "usz";
+		case "size_t":
+		case "__size_t":               return "usz";
 		case "ssize_t":
+		case "__ssize_t":
+		case "__signed_size_t":
+		case "__ptrdiff_t":
 		case "ptrdiff_t":              return "sz";
-		case "u_char":
-		case "uchar":                  return "char";
-		case "u_short":
-		case "ushort":                 return "ushort";
-		case "u_int":
-		case "uint":                   return "uint";
-		case "u_long":
-		case "ulong":                  return "CULong";
 		case "u_int8_t":               return "char";
 		case "u_int16_t":              return "ushort";
 		case "u_int32_t":              return "uint";
 		case "u_int64_t":              return "ulong";
 
 		// stdarg.h
+		case "__va_list_tag":          return "CVaListData";
 		case "va_list":
-		case "__va_list_tag":
 		case "__builtin_va_list":      return "CVaList";
 
+		case "_Float16":
+		case "__fp16":                 return "float16";
+		case "__bf16":                 return "bfloat";
+		case "__float128":             return "CFloat128";
+		case "__ibm128":               return "CIbm128";
+
 		default:
+			if (s.starts_with("_BitInt(")) return string::tformat("CBitInt%s", s["_BitInt(".len..^2]);
+			if (s.starts_with("unsigned _BitInt(")) return string::tformat("CUBitInt%s", s["unsigned _BitInt(".len..^2]);
 			return "";
 	}
 }
@@ -788,6 +631,19 @@ fn String map_c_standard_type(String s)
 *>
 fn bool is_fundamental_c_type(String s) => map_c_standard_type(s).len > 0;
 
+fn int? leading_number(String text)
+{
+	sz len;
+	while (len < text.len && text[len].is_digit()) len++;
+	return text[:len].to_int();
+}
+
+fn bool has_lower(String text) @local
+{
+	foreach (c : text) if (c.is_lower()) return true;
+	return false;
+}
+
 <*
  Lowercases each '_'-separated segment that has no lowercase letter, keeping camel-case segments intact.
 *>
@@ -796,9 +652,7 @@ fn String lower_all_caps_segments(String s) @local
 	String out = s.tcopy();
 	foreach (segment : out.tsplit("_"))
 	{
-		bool has_lower;
-		foreach (c : segment) has_lower |= c.is_lower();
-		if (!has_lower) segment.convert_to_lower();
+		if (!has_lower(segment)) segment.convert_to_lower();
 	}
 	return out;
 }
@@ -817,8 +671,6 @@ fn sz header_name_start(String path) @local
 	return start;
 }
 
-fn String header_basename(String path) @private => path[header_name_start(path)..];
-
 <*
  Directory part of a header path without its trailing separator: "." when there is none, the root separator for root files.
 *>
@@ -830,14 +682,79 @@ fn String header_dirname(String path) @private
 }
 
 <*
- C3 name of a struct, union or enum tag. Tags in `underscored_tags` share their sanitized name with a
- different typedef, so they keep a leading '_' to stay distinct.
- @param [&in] underscored_tags : "Tags that keep a leading underscore."
+ For maps by type: a type is only made once, so its address tells it apart.
 *>
-fn String tag_c3_name(Allocator allocator, String tag, String type_prefix, HashSet{String}* underscored_tags)
+fn uint Type.hash(Type* self) => ((void*)self).hash();
+
+<*
+ The struct, union or enum `tag`. C lets a typedef have the same name as an unrelated tag, so they are types of
+ their own, told apart by their qualified names.
+*>
+fn Type* CTranslationUnit.tag_type(&self, String tag) => self.types.named(string::tformat("tag %s", tag), tag);
+
+<*
+ A type without a name in C that bindings call `name`.
+*>
+fn Type* CTranslationUnit.unnamed_type(&self, String name) => self.types.named(string::tformat("unnamed %s", name), name);
+
+<*
+ The type C declares as `c_name`, spelled with its keyword if it is a tag. A typedef with the name of its own tag
+ is that tag.
+*>
+fn Type* CTranslationUnit.declared_type(&self, String c_name)
 {
-	String name = capitalize_ascii(allocator, sanitize_c3_type_name(allocator, tag, type_prefix));
-	return underscored_tags.contains(tag) ? string::format(allocator, "_%s", name) : name;
+	String tag = strip_tag_keyword(c_name);
+	if (tag.len < c_name.len)
+	{
+		// Clang also spells the unnamed record or enum of a typedef as if the typedef was its tag.
+		return self.names_unnamed_type(tag) && !self.tags.contains(tag) ? self.types.named(tag, tag) : self.tag_type(tag);
+	}
+	Type*? type = self.c_typedefs.get(c_name);
+	if (try type && type.kind == TYPE_NAMED && type.name.len > c_name.len && strip_tag_keyword(type.name) == c_name) return self.tag_type(c_name);
+	return self.types.named(c_name, c_name);
+}
+
+<*
+ Whether `c_name` is a typedef that a record or enum without a tag is declared with.
+*>
+fn bool CTranslationUnit.names_unnamed_type(&self, String c_name)
+{
+	if (try type = self.c_typedefs.get(c_name)) return type.kind == TYPE_NAMED && type.name == c_name;
+	return false;
+}
+
+<*
+ What `declared` stands for: the type a typedef names, otherwise itself.
+ @param [&in] declared
+*>
+fn Type* CTranslationUnit.type_behind(&self, Type* declared)
+{
+	if (declared.qname != declared.name) return declared;
+	Type*? type = self.c_typedefs.get(declared.name);
+	if (catch type) return declared;
+	return type.kind == TYPE_NAMED ? self.declared_type(type.name) : type;
+}
+
+<*
+ C3 name of the C type `type`, spelled `c_name`. It gets a leading `_` for every other type, or type of C3's
+ own, that has the name already.
+ @param [&in] type
+*>
+fn String CTranslationUnit.claim_type_name(&self, Allocator allocator, String c_name, Type* type)
+{
+	String name = capitalize_ascii(tmem, sanitize_c3_type_name(tmem, c_name, self.type_prefix));
+	while (is_c3_type(name) || (self.name_owners.get(name) ?? type) != type) name = string::tformat("_%s", name);
+	self.name_owners.set(name, type);
+	return name.copy(allocator);
+}
+
+<*
+ C3 name of a type of `declared_type`, `tag_type` or `unnamed_type`.
+ @param [&in] declared
+*>
+fn String CTranslationUnit.c3_type_name(&self, Allocator allocator, Type* declared)
+{
+	return self.claim_type_name(allocator, declared.name, self.type_behind(declared));
 }
 
 <*
@@ -857,43 +774,19 @@ fn String sanitize_c3_type_name(Allocator allocator, String raw_name, String typ
 		return std_c3.copy(allocator);
 	}
 
-	if (is_c3_type(raw_name) && raw_name[0].is_upper())
-	{
-		return raw_name.copy(allocator);
-	}
-
-	String s = raw_name.trim();
-
-	while (s.starts_with("_"))
-	{
-		s = s[1..];
-	}
-	while (s.ends_with("_"))
-	{
-		s = s[:^1];
-	}
+	String s = c3_name_characters(raw_name.trim()).trim("_");
 	if (s.len == 0)
 	{
 		s = "UnknownType";
 	}
+	if (s[0].is_digit()) s = string::tformat("V%s", s);
 
-	bool all_upper = true;
-	bool has_alpha = false;
-	foreach (c : s)
-	{
-		if (c >= 'a' && c <= 'z')
-		{
-			all_upper = false;
-			break;
-		}
-		if (c >= 'A' && c <= 'Z')
-		{
-			has_alpha = true;
-		}
-	}
+	bool has_alpha;
+	foreach (c : s) has_alpha |= c.is_alpha();
+	bool all_upper = has_alpha && !has_lower(s);
 
 	String pascal;
-	if (all_upper && has_alpha)
+	if (all_upper)
 	{
 		if (s.contains("_"))
 		{
@@ -901,18 +794,7 @@ fn String sanitize_c3_type_name(Allocator allocator, String raw_name, String typ
 		}
 		else
 		{
-			DString sb;
-			sb.init(allocator);
-			sb.append_char(s[0]);
-			for (sz i = 1; i < s.len; i++)
-			{
-				sb.append_char(s[i].to_lower());
-			}
-			if (s.len == 1)
-			{
-				sb.append("_t");
-			}
-			pascal = sb.str_view().copy(allocator);
+			pascal = capitalize_ascii(allocator, s.to_lower_copy(allocator));
 		}
 	}
 	else if (s.contains("_"))
@@ -926,32 +808,14 @@ fn String sanitize_c3_type_name(Allocator allocator, String raw_name, String typ
 
 	pascal = capitalize_ascii(allocator, pascal);
 
-	bool has_lower = false;
-	foreach (c : pascal)
-	{
-		if (c >= 'a' && c <= 'z')
-		{
-			has_lower = true;
-			break;
-		}
-	}
-	if (!has_lower)
+	if (!has_lower(pascal))
 	{
 		pascal = string::format(allocator, "%s_t", pascal);
 	}
 
 	if (type_prefix.len > 0 && !pascal.starts_with(type_prefix))
 	{
-		bool prefix_has_lower = false;
-		foreach (c : type_prefix)
-		{
-			if (c >= 'a' && c <= 'z')
-			{
-				prefix_has_lower = true;
-				break;
-			}
-		}
-		if (all_upper && prefix_has_lower)
+		if (all_upper && has_lower(type_prefix))
 		{
 			pascal = string::format(allocator, "%s_%s", type_prefix, raw_name);
 		}
@@ -961,392 +825,10 @@ fn String sanitize_c3_type_name(Allocator allocator, String raw_name, String typ
 		}
 	}
 
-	if (pascal.len > 127)
+	if (pascal.len > MAX_IDENTIFIER_LEN)
 	{
-		pascal = pascal[:127];
+		pascal = pascal[:MAX_IDENTIFIER_LEN];
 	}
 
 	return pascal;
-}
-
-<*
- Extracts base identifier from a type string (strips pointers, qualifiers, and macro attributes).
-*>
-fn String extract_base_type_name(String qual_type)
-{
-	String s = strip_clang_attributes(qual_type.trim());
-	while (true)
-	{
-		s = s.trim();
-		if (s.ends_with("*") || s.ends_with("&"))
-		{
-			s = s[:^1];
-			continue;
-		}
-		if (s.ends_with("]"))
-		{
-			if (try open_b = s.rindex_of_char('['))
-			{
-				s = s[:open_b];
-				continue;
-			}
-		}
-		break;
-	}
-
-	List{String} clean_words = clean_c_type_words(s);
-	if (clean_words.len() == 0)
-	{
-		return "";
-	}
-
-	// 1. Tagged type: struct X, union X, enum X
-	foreach (i, w : clean_words)
-	{
-		if ((w == "struct" || w == "union" || w == "enum") && i + 1 < clean_words.len())
-		{
-			return clean_words[i + 1];
-		}
-	}
-
-	// 2. Suffix standard C type (e.g. "unsigned int", "char")
-	if (try suffix = standard_type_suffix(clean_words.array_view())) return suffix;
-
-	// 3. Rightmost token (typedef name)
-	return clean_words.get(clean_words.len() - 1);
-}
-
-
-<*
- Longest trailing run of `words` naming a standard C type, e.g. "unsigned int" in "const unsigned int".
-*>
-fn String? standard_type_suffix(String[] words) @local
-{
-	for (sz i = 0; i < words.len; i++)
-	{
-		String suffix = string::tjoin(words[i..], " ");
-		if (map_c_standard_type(suffix).len > 0) return suffix;
-	}
-	return NOT_FOUND~;
-}
-
-<*
- Checks if a normalized C type string represents a function pointer or function type.
- Handles Optionals safely.
-*>
-fn bool is_c_function_pointer(String c_type)
-{
-	String s = strip_clang_attributes(c_type.trim());
-	foreach (String marker : { "(*)", "(^)" })
-	{
-		if (try idx = s.index_of(marker))
-		{
-			String rest = s[idx + marker.len..].trim();
-			if (rest.starts_with("[")) return false;
-			if (rest.starts_with("(")) return true;
-		}
-	}
-	return s.contains("(") && s.ends_with(")");
-}
-
-<*
- Translates a C type signature to its C3 representation using systematic decomposition:
- - Pointers to arrays (float (*)[3] -> float[3]*)
- - Array dimensions ([N], [], [*])
- - Pointer depth (*)
- - C99 Complex (_Complex double -> double[2])
- - Standard C primitives
- - Qualifiers (const, volatile, restrict)
-*>
-fn String map_c_type_to_c3(
-	Allocator allocator,
-	String c_type,
-	String type_prefix,
-	CTranslationUnit* tu,
-	bool is_param = false,
-	String desugared_type = "",
-	bool* out_is_noalias = null,
-	bool is_field = false
-)
-{
-	if (out_is_noalias)
-	{
-		*out_is_noalias = false;
-	}
-
-	String s = c_type.trim();
-	if (s.len == 0)
-	{
-		return "void";
-	}
-
-	if (out_is_noalias && is_param && (s.contains("restrict") || s.contains("__restrict")))
-	{
-		*out_is_noalias = true;
-	}
-
-	// Function pointers passed as types in fields or nested params without AST collapse to void*
-	if (is_c_function_pointer(s))
-	{
-		return "void*";
-	}
-
-	// 1. Pointers to arrays: e.g. "float (*)[3]" or "int (*)[10][20]"
-	bool is_ptr_to_array = false;
-	String arr_dims = "";
-	if (try ptr_idx = s.index_of("(*)"))
-	{
-		String after = s[ptr_idx + 3..].trim();
-		if (after.starts_with("["))
-		{
-			is_ptr_to_array = true;
-			arr_dims = after;
-			s = s[:ptr_idx].trim();
-		}
-	}
-
-	// 2. Trailing array dimensions: e.g. "int[10]" -> dims="[10]", s="int"
-	String trailing_dims = "";
-	while (s.ends_with("]") && s.contains("["))
-	{
-		if (try open_b = s.rindex_of_char('['))
-		{
-			trailing_dims = string::tformat("%s%s", s[open_b..], trailing_dims);
-			s = s[:open_b].trim();
-		}
-		else
-		{
-			break;
-		}
-	}
-	if (trailing_dims == "[]" || trailing_dims == "[0]")
-	{
-		trailing_dims = is_field ? "[*]" : "[]";
-	}
-
-	bool is_const_pointee = has_const_pointee(s);
-	int elem_pointer_depth = strip_pointer_depth(&s);
-	if (elem_pointer_depth > 0 && s.ends_with("__va_list_tag")) elem_pointer_depth--;
-
-	if (try shape = simd_vector_shape(s))
-	{
-		String element_c3 = map_c_type_to_c3(allocator, shape.element, type_prefix, tu);
-		String vector = tu.simd_type(allocator, element_c3, shape.count, type_prefix);
-		return with_type_suffix(allocator, vector, elem_pointer_depth, trailing_dims, arr_dims, is_ptr_to_array);
-	}
-
-	// 4. Extract C99 complex qualifier (as standalone token)
-	bool is_complex = false;
-	String[] raw_words = s.tsplit(" ");
-	DString s_cleaned;
-	s_cleaned.tinit();
-	foreach (w : raw_words)
-	{
-		String tw = w.trim();
-		if (tw == "_Complex" || tw == "complex")
-		{
-			is_complex = true;
-		}
-		else if (tw.len > 0)
-		{
-			if (s_cleaned.len() > 0)
-			{
-				s_cleaned.append_char(' ');
-			}
-			s_cleaned.append(tw);
-		}
-	}
-	if (is_complex)
-	{
-		s = s_cleaned.str_view().trim();
-	}
-
-	// 5. Clean out inline __attribute__((...))
-	s = strip_clang_attributes(s);
-
-	// Extract pointer depth from desugared type if available
-	int desug_pointer_depth = 0;
-	if (desugared_type.len > 0 && desugared_type != c_type)
-	{
-		String dt = desugared_type.trim();
-		desug_pointer_depth = strip_pointer_depth(&dt);
-	}
-
-	// 6. Extract base type using C type-specifier grammar
-	String base_c3 = map_c_standard_type(s);
-	List{String} clean_words = clean_c_type_words(s);
-
-	if (base_c3.len == 0 && clean_words.len() > 0)
-	{
-		// Tagged type: struct X, union X, enum X
-		foreach (i, w : clean_words)
-		{
-			if ((w == "struct" || w == "union" || w == "enum") && i + 1 < clean_words.len())
-			{
-				base_c3 = tag_c3_name(allocator, clean_words[i + 1], type_prefix, &tu.underscored_tags);
-				break;
-			}
-		}
-
-		if (base_c3.len == 0)
-		{
-			// Suffix standard C type (e.g. "unsigned int", "char")
-			if (try suffix = standard_type_suffix(clean_words.array_view())) base_c3 = map_c_standard_type(suffix);
-		}
-	}
-
-	if (base_c3.len == 0 && desugared_type.len > 0 && desugared_type != c_type)
-	{
-		String desug_base = extract_base_type_name(desugared_type);
-		String desug_std = map_c_standard_type(desug_base);
-		if (desug_std.len > 0)
-		{
-			base_c3 = desug_std;
-			elem_pointer_depth = desug_pointer_depth;
-			is_const_pointee = has_const_pointee(desugared_type);
-		}
-	}
-
-	if (base_c3.len == 0 && clean_words.len() > 0)
-	{
-		String last_word = clean_words.get(clean_words.len() - 1);
-		base_c3 = sanitize_c3_type_name(allocator, last_word, type_prefix);
-	}
-
-	if (base_c3.len == 0)
-	{
-		base_c3 = sanitize_c3_type_name(allocator, s, type_prefix);
-	}
-
-	if (is_complex)
-	{
-		base_c3 = string::format(allocator, "%s[2]", base_c3);
-	}
-
-	if (base_c3 == "char" && elem_pointer_depth > 0 && !is_ptr_to_array && is_const_pointee)
-	{
-		base_c3 = "ZString";
-		elem_pointer_depth--;
-	}
-
-	if (base_c3 == "void" && elem_pointer_depth == 0)
-	{
-		if (trailing_dims.len > 0 || arr_dims.len > 0)
-		{
-			base_c3 = "char";
-		}
-		else if (is_param || is_field)
-		{
-			elem_pointer_depth = 1;
-		}
-	}
-
-	return with_type_suffix(allocator, base_c3, elem_pointer_depth, trailing_dims, arr_dims, is_ptr_to_array);
-}
-
-<*
- `base` followed by its pointer levels, array dimensions and pointer-to-array marker.
-*>
-fn String with_type_suffix(Allocator allocator, String base, int pointer_depth, String trailing_dims, String arr_dims, bool is_ptr_to_array) @local
-{
-	DString res;
-	res.init(allocator);
-	res.append(base);
-	for (int p = 0; p < pointer_depth; p++) res.append_char('*');
-	res.append(trailing_dims);
-	res.append(arr_dims);
-	if (is_ptr_to_array) res.append_char('*');
-	return res.str_view();
-}
-
-struct SimdShape
-{
-	String element;
-	sz count;
-}
-
-<*
- Element type and length of a C SIMD vector type as clang spells it: `__attribute__((__vector_size__(N * sizeof(T)))) T`,
- `T __attribute__((ext_vector_type(N)))` or `__attribute__((neon_vector_type(N))) T`. Clang lays out N elements as the next
- power of two, as OpenCL's `cl_float3` does with `cl_float4`, so the length is rounded up to match C3's @simd vectors.
-*>
-fn SimdShape? simd_vector_shape(String s) @private
-{
-	long count;
-	if (try at = s.index_of("__vector_size__("))
-	{
-		ParenSpan span = find_paren_span(s, at)!;
-		String size = s[span.open + 1 : span.close - span.open - 1];
-		count = size[:size.index_of_char('*')!].trim().to_long()!;
-	}
-	else
-	{
-		sz at = s.index_of("ext_vector_type(") ?? s.index_of("neon_vector_type(")!;
-		ParenSpan span = find_paren_span(s, at)!;
-		count = s[span.open + 1 : span.close - span.open - 1].trim().to_long()!;
-	}
-	if (count < 1) return NOT_FOUND~;
-	sz length = 1;
-	while (length < count) length <<= 1;
-	return { strip_clang_attributes(s).trim(), length };
-}
-
-<*
- Whether the base type, left of the first `*`, is const-qualified.
-*>
-fn bool has_const_pointee(String c_type) @local
-{
-	foreach (word : c_type[:c_type.index_of_char('*') ?? c_type.len].tsplit(" "))
-	{
-		if (word == "const") return true;
-	}
-	return false;
-}
-
-fn int strip_pointer_depth(String* s) @local
-{
-	int depth = 0;
-	while (s.len > 0)
-	{
-		*s = s.trim();
-		if (s.ends_with("*"))
-		{
-			depth++;
-			*s = (*s)[:^1].trim_right();
-			continue;
-		}
-
-		const String[*] QUALIFIERS = {
-			"__volatile__",
-			"__volatile",
-			"volatile",
-			"__restrict__",
-			"__restrict",
-			"restrict",
-			"const",
-			"_Atomic"
-		};
-
-		bool matched = false;
-		foreach (q : QUALIFIERS)
-		{
-			if (s.ends_with(q))
-			{
-				sz rem_len = s.len - q.len;
-				if (rem_len == 0 || (!(*s)[rem_len - 1].is_alnum() && (*s)[rem_len - 1] != '_'))
-				{
-					*s = (*s)[:rem_len].trim_right();
-					matched = true;
-					break;
-				}
-			}
-		}
-
-		if (matched)
-		{
-			continue;
-		}
-		break;
-	}
-	return depth;
 }

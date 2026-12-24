@@ -418,7 +418,7 @@ fn bool compiled_for(AnalyzerContext* context, SourceFile* sf, Location loc, Nod
  The variants of the platform-specific declaration `decl`, itself first,
  that the code at `loc` in `sf` may be compiled with; `decl` alone when
  that code is compiled for the target.
- @param [&in] out
+ @param [&inout] out
 *>
 fn void usable_variants(AnalyzerContext* context, SourceFile* sf, Location loc, Node* decl, List{Node*}* out)
 {

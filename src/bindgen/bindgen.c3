@@ -1,6 +1,7 @@
 module lsp::bindgen;
-
 import std;
+
+faultdef NO_HEADERS;
 
 <*
  Standard root directories for header searches across platforms.
@@ -15,6 +16,11 @@ const String[*] SYSTEM_SEARCH_ROOTS = {
 fn void add_unique_include(BindgenOptions* options, String dir)
 {
 	options.include_dirs = with_unique(options.include_dirs, dir);
+}
+
+fn void add_unique_fallback_include(BindgenOptions* options, String dir)
+{
+	options.fallback_include_dirs = with_unique(options.fallback_include_dirs, dir);
 }
 
 fn void add_unique_define(BindgenOptions* options, String define)
@@ -37,6 +43,12 @@ fn String[] with_unique(String[] list, String value) @local
 }
 
 <*
+ How far below an include directory to look for a missing header. Packages keep theirs up to two directories down, as
+ in `qt6/QtCore/qobject.h`; going deeper finds unrelated headers of the same name.
+*>
+const int HEADER_SEARCH_DEPTH @local = 2;
+
+<*
  Searches for a missing header file across:
  1. The target header's containing directory.
  2. User-provided include directories (options.include_dirs).
@@ -45,149 +57,52 @@ fn String[] with_unique(String[] list, String value) @local
 *>
 fn String? find_missing_header_directory(BindgenOptions options, String missing_header)
 {
-	String needle = missing_header;
-
 	List{String} search_roots;
 	search_roots.tinit();
 
 	String target_dir = options.header_path;
 	if (file::is_file(target_dir)) target_dir = header_dirname(target_dir);
 	target_dir = target_dir.trim_right("/\\");
-	if (target_dir.len > 0)
-	{
-		search_roots.push(target_dir);
-	}
+	if (target_dir.len > 0) search_roots.push(target_dir);
 
 	foreach (inc : options.include_dirs)
 	{
 		String clean_inc = inc.trim().trim_right("/\\");
-		if (clean_inc.len > 0)
-		{
-			search_roots.push(clean_inc);
-		}
+		if (clean_inc.len > 0) search_roots.push(clean_inc);
 	}
 
-	foreach (sys : SYSTEM_SEARCH_ROOTS)
-	{
-		search_roots.push(sys);
-	}
+	foreach (dir : options.fallback_include_dirs) search_roots.push(dir);
+
+	foreach (dir : SYSTEM_SEARCH_ROOTS) search_roots.push(dir);
 
 	foreach (root : search_roots)
 	{
-		if (!file::is_dir(root))
-		{
-			continue;
-		}
-
-		String direct = string::tformat("%s/%s", root, needle);
-		if (file::is_file(direct))
-		{
-			return root;
-		}
-
-		Path? root_path = path::tnew(root);
-		if (catch root_path)
-		{
-			continue;
-		}
-
-		if (try entries = path::ls(tmem, root_path, no_dirs: false, mask: "", recursive: false, rebase: root_path))
-		{
-			foreach (entry : entries)
-			{
-				String sub = (String)entry;
-				if (!file::is_dir(sub))
-				{
-					continue;
-				}
-
-				String sub_cand = string::tformat("%s/%s", sub, needle);
-				if (file::is_file(sub_cand))
-				{
-					return sub;
-				}
-
-				Path? sub_path = path::tnew(sub);
-				if (catch sub_path)
-				{
-					continue;
-				}
-
-				if (try nested_entries = path::ls(tmem, sub_path, no_dirs: false, mask: "", recursive: false, rebase: sub_path))
-				{
-					foreach (nested : nested_entries)
-					{
-						String nested_dir = (String)nested;
-						if (file::is_dir(nested_dir))
-						{
-							String nested_cand = string::tformat("%s/%s", nested_dir, needle);
-							if (file::is_file(nested_cand))
-							{
-								return nested_dir;
-							}
-						}
-					}
-				}
-			}
-		}
+		if (!file::is_dir(root)) continue;
+		if (try found = find_directory_of(missing_header, root, HEADER_SEARCH_DEPTH)) return found;
 	}
-
 	return NOT_FOUND~;
 }
 
-fn bool is_include_root_dir(BindgenOptions options, String dir) @local
+<*
+ The first directory holding `header`: `dir`, or one at most `max_depth` levels below it.
+*>
+fn String? find_directory_of(String header, String dir, int max_depth) @local
 {
-	String clean = dir.trim_right("/\\");
-	if (clean.len == 0 || clean == "/" || clean == "\\")
+	if (file::is_file(string::tformat("%s/%s", dir, header))) return dir;
+	if (max_depth == 0) return NOT_FOUND~;
+	Path path = path::tnew(dir)!;
+	foreach (entry : path::ls(tmem, path, no_dirs: false, mask: "", recursive: false, rebase: path)!)
 	{
-		return true;
+		if (!file::is_dir((String)entry)) continue;
+		if (try found = find_directory_of(header, (String)entry, max_depth - 1)) return found;
 	}
-
-	foreach (root : SYSTEM_SEARCH_ROOTS)
-	{
-		if (clean == root.trim_right("/\\"))
-		{
-			return true;
-		}
-	}
-
-	foreach (inc : options.include_dirs)
-	{
-		if (clean == inc.trim_right("/\\"))
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-fn String deduce_package_dir(BindgenOptions options)
-{
-	if (options.target_dir.len > 0)
-	{
-		return options.target_dir;
-	}
-
-	if (file::is_dir(options.header_path))
-	{
-		String dir = options.header_path;
-		if (!dir.ends_with("/") && !dir.ends_with("\\"))
-		{
-			dir = string::tformat("%s/", dir);
-		}
-		return dir;
-	}
-
-	String parent = header_dirname(options.header_path);
-	if (parent == "." || is_include_root_dir(options, parent)) return "";
-	return options.header_path[:parent.len + 1];
+	return NOT_FOUND~;
 }
 
 <*
  Auto-discovers peer include directories under the target's parent directory.
  Windows Kits headers are configured by configure_windows_kit instead.
- @param [&in] options
+ @param [&inout] options
 *>
 fn void auto_discover_peer_includes(BindgenOptions* options)
 {
@@ -196,39 +111,90 @@ fn void auto_discover_peer_includes(BindgenOptions* options)
 	base_dir = base_dir.trim_right("/\\");
 
 	String parent_dir = header_dirname(base_dir);
-	if (parent_dir == "." || parent_dir == "/" || parent_dir == "/usr" || parent_dir == "/usr/include" ||
-		parent_dir == "/usr/local" || parent_dir == "/usr/local/include")
+	switch (parent_dir)
 	{
-		return;
+		case ".":
+		case "/":
+		case "/usr":
+		case "/usr/include":
+		case "/usr/local":
+		case "/usr/local/include":
+			return;
 	}
+	Path? parent = path::tnew(parent_dir);
+	if (catch parent) return;
+	PathList? peers = path::ls(tmem, parent, no_dirs: false, mask: "", recursive: false, rebase: parent);
+	if (catch peers) return;
+	foreach (peer : peers)
+	{
+		String dir = (String)peer;
+		if (dir == base_dir || !file::is_dir(dir)) continue;
+		PathList? headers = path::ls(tmem, peer, no_dirs: true, mask: "*.h", recursive: false);
+		if (try headers && headers.len() > 0) add_unique_fallback_include(options, dir);
+	}
+}
 
-	Path? parent_path = path::tnew(parent_dir);
-	if (catch parent_path)
-	{
-		return;
-	}
+<*
+ Writes a header that includes every header in `dir` and returns its path. Fails with NO_HEADERS if there are none.
+*>
+fn String? write_directory_wrapper(String dir) @local
+{
+	Path root = path::tnew(dir)!;
+	PathList headers = path::ls(tmem, root, no_dirs: true, mask: "*.h", recursive: true, rebase: root)!;
+	if (!headers.len()) return NO_HEADERS~;
+	DString content;
+	content.tinit();
+	content.append("#pragma once\n");
+	foreach (header : headers) content.appendf("#include \"%s\"\n", (String)header);
+	Path wrapper = unique_temp_path("c3_bindgen_wrap", ".h")!;
+	file::save(wrapper, content.str_view())!;
+	return (String)wrapper;
+}
 
-	if (try subs = path::ls(tmem, parent_path, no_dirs: false, mask: "", recursive: false, rebase: parent_path))
+<*
+ The bindings of a header that clang accepts.
+ @param [&inout] tu
+ @param [&inout] step : "The current step, for error messages."
+*>
+fn String? generate_bindings(CTranslationUnit* tu, BindgenOptions options, String* step) @local
+{
+	*step = "parse the header";
+	String ast = run_clang(tmem, options, { "-Xclang", "-ast-dump=json", "-Xclang", "-skip-function-bodies", "-fsyntax-only" })!;
+	ClangNode root = json::unmarshal(tmem, ast, ClangNode)!;
+	tu.resolve_typeofs(options, root.inner)!;
+
+	*step = "preprocess the header";
+	String preprocessed = run_clang(tmem, options, { "-E", "-dD" })!;
+	tu.read_target(preprocessed);
+
+	ParseContext ctx;
+	ctx.init(tmem, tu, options);
+	defer ctx.free();
+	ctx.parse(&root);
+
+	*step = "read constants";
+	ConstantSource[] sources = collect_constant_sources(tmem, tu, preprocessed);
+	ClangNode[] variables;
+	if (sources.len)
 	{
-		foreach (sub : subs)
-		{
-			String sub_str = (String)sub;
-			if (sub_str != base_dir && file::is_dir(sub_str))
-			{
-				Path? sub_p = path::tnew(sub_str);
-				if (try sp = sub_p)
-				{
-					if (try headers = path::ls(tmem, sp, no_dirs: true, mask: "*.h", recursive: false))
-					{
-						if (headers.len() > 0)
-						{
-							add_unique_include(options, sub_str);
-						}
-					}
-				}
-			}
-		}
+		String probe = build_constant_probe(sources);
+		variables = probe_declarations(options, probe, MACRO_PROBE_PREFIX)!;
+		tu.resolve_typeofs(options, variables, probe)!;
 	}
+	ConstantReader constants;
+	constants.tinit(tu, sources, variables);
+	// Constants can need types that are not declared yet.
+	do
+	{
+		constants.read_constants(tmem);
+	}
+	while (ctx.declare_referenced_types());
+	constants.evaluate(options)!;
+
+	*step = "read record layouts";
+	tu.read_layouts(run_clang_probe(tmem, options, { build_layout_probe(tu) }, { "-fdump-record-layouts" })!);
+	constants.add_constants(tmem);
+	return emit_c3_bindings(tmem, tu, options);
 }
 
 <*
@@ -268,21 +234,18 @@ fn int run_bindgen(BindgenOptions options, bool is_cli = false) => @pool()
 		return 1;
 	}
 
-	options.target_dir = deduce_package_dir(options);
+	String directory;
+	if (file::is_dir(options.header_path))
+	{
+		directory = options.header_path = options.header_path.to_absolute_path(tmem) ?? options.header_path;
+	}
 
 	if (try kit_root = find_windows_kit(options))
 	{
 		if (catch err = configure_windows_kit(&options, kit_root))
 		{
 			String hint = windows_sdk_hint(err);
-			if (hint.len > 0)
-			{
-				report_error(is_cli, "%s", hint);
-			}
-			else
-			{
-				report_error(is_cli, "Failed to set up the Windows Kits headers (%s).", err);
-			}
+			report_error(is_cli, "%s", hint.len ? hint : string::tformat("Failed to set up the Windows Kits headers (%s).", err));
 			return 1;
 		}
 	}
@@ -292,118 +255,47 @@ fn int run_bindgen(BindgenOptions options, bool is_cli = false) => @pool()
 	}
 	defer if (options.vfs_overlay.len > 0) (void)file::delete(options.vfs_overlay);
 
-	String temp_wrapper_path = "";
-	if (file::is_dir(options.header_path))
+	String wrapper_path;
+	defer if (wrapper_path.len) (void)file::delete(wrapper_path);
+	if (directory.len)
 	{
-		String target_dir = options.target_dir;
-
-		Path? dir_path = path::tnew(target_dir);
-		if (catch dir_path)
+		String? wrapper = write_directory_wrapper(directory);
+		if (catch err = wrapper)
 		{
-			report_error(is_cli, "Invalid directory path '%s'.", target_dir);
+			String reason = err == NO_HEADERS ? "No .h header files found in directory" : "Failed to read directory";
+			report_error(is_cli, "%s '%s' (%s).", reason, directory, err);
 			return 1;
 		}
-
-		PathList? entries = path::ls(tmem, dir_path, no_dirs: true, mask: "*.h", recursive: true, rebase: dir_path);
-		if (catch entries)
-		{
-			report_error(is_cli, "Failed to read directory '%s'.", target_dir);
-			return 1;
-		}
-		if (entries.len() == 0)
-		{
-			report_error(is_cli, "No .h header files found in directory '%s'.", target_dir);
-			return 1;
-		}
-
-		Path? wrapper = unique_temp_path("c3_bindgen_wrap", ".h");
-		if (catch wrapper)
-		{
-			report_error(is_cli, "Failed to access temporary directory.");
-			return 1;
-		}
-		temp_wrapper_path = (String)wrapper;
-
-		DString wrap_content;
-		wrap_content.tinit();
-		wrap_content.append("#pragma once\n");
-		foreach (h_file : entries)
-		{
-			wrap_content.appendf("#include \"%s\"\n", (String)h_file);
-		}
-
-		if (catch file::save(wrapper, wrap_content.str_view()))
-		{
-			report_error(is_cli, "Failed to create temporary wrapper header.");
-			return 1;
-		}
-
-		add_unique_include(&options, target_dir);
-		options.header_path = temp_wrapper_path;
+		add_unique_include(&options, directory);
+		options.header_path = wrapper_path = wrapper;
 	}
-	defer
-	{
-		if (temp_wrapper_path.len > 0 && file::exists(temp_wrapper_path))
-		{
-			(void)file::delete(temp_wrapper_path);
-		}
-	};
 
-	String? json_ast = run_clang_ast_dump(tmem, &options);
-	if (catch err = json_ast)
+	String diagnostics;
+	if (catch err = check_header(tmem, &options, &diagnostics))
 	{
 		String hint = windows_sdk_hint(err);
-		if (hint.len > 0)
+		switch
 		{
-			report_error(is_cli, "%s", hint);
+			case hint.len > 0:
+				report_error(is_cli, "%s", hint);
+			case err == HEADER_HAS_ERRORS:
+				report_error(is_cli, "clang can't compile '%s':\n%s", options.header_path, diagnostics);
+			default:
+				report_error(is_cli, "Failed to run clang (%s). Ensure 'clang' is installed and in PATH.", err);
 		}
-		else
-		{
-			report_error(is_cli, "Failed to run clang AST dump (%s). Ensure 'clang' is installed and in PATH.", err);
-		}
-		return 1;
-	}
-
-	Object*? root_obj = json::tparse(json_ast);
-	if (catch err = root_obj)
-	{
-		report_error(is_cli, "Failed to parse Clang AST JSON output (%s).", err);
 		return 1;
 	}
 
 	CTranslationUnit tu;
 	tu.init(mem);
 	defer tu.free();
-
-	parse_clang_ast_json(tmem, &tu, root_obj, options);
-
-	String? macro_dump = run_clang_macro_dump(tmem, options);
-	if (catch err = macro_dump)
+	String step;
+	String? generated_code = generate_bindings(&tu, options, &step);
+	if (catch err = generated_code)
 	{
-		report_error(is_cli, "Failed to run clang preprocessor (%s).", err);
+		report_error(is_cli, "Failed to %s (%s).", step, err);
 		return 1;
 	}
-	MacroDefinition[] macros = collect_macro_definitions(tmem, &tu, macro_dump, options);
-	String layout_probe = build_layout_probe(&tu);
-	if (macros.len > 0 || layout_probe.len > 0)
-	{
-		String? probe_json = run_clang_probe(tmem, options, { layout_probe, build_macro_probe(macros) });
-		if (catch err = probe_json)
-		{
-			report_error(is_cli, "Failed to evaluate macros and field alignments with clang (%s).", err);
-			return 1;
-		}
-		Object*? probe_root = json::tparse(probe_json);
-		if (catch err = probe_root)
-		{
-			report_error(is_cli, "Failed to parse the probe's AST JSON (%s).", err);
-			return 1;
-		}
-		parse_layout_probe(&tu, probe_root);
-		parse_macro_probe(tmem, &tu, macros, probe_root, options);
-	}
-
-	String generated_code = emit_c3_bindings(tmem, &tu, options);
 
 	if (options.output_path.len > 0)
 	{
@@ -413,10 +305,7 @@ fn int run_bindgen(BindgenOptions options, bool is_cli = false) => @pool()
 			return 1;
 		}
 		sz constdef_count;
-		foreach (e : tu.enums)
-		{
-			if (e.is_constdef) constdef_count++;
-		}
+		foreach (&e : tu.enums) if (e.is_constdef) constdef_count++;
 		String summary = string::tformat("Generated C3 bindings: '%s' (%d functions, %d variables, %d structs, %d enums, %d constdefs, %d aliases).",
 			options.output_path, tu.functions.len(), tu.variables.len(), tu.structs.len(),
 			tu.enums.len() - constdef_count, constdef_count, tu.typedefs.len());
@@ -431,9 +320,6 @@ fn int run_bindgen(BindgenOptions options, bool is_cli = false) => @pool()
 		return 0;
 	}
 
-	if (is_cli)
-	{
-		io::print(generated_code);
-	}
+	if (is_cli) io::print(generated_code);
 	return 0;
 }

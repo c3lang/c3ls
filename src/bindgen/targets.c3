@@ -1,5 +1,4 @@
 module lsp::bindgen;
-
 import std;
 
 faultdef UNKNOWN_TARGET;

@@ -102,8 +102,8 @@ fn bool fuzzy_match(String target, String prefix)
 	sz ti = 0;
 	while (ti < target.len && pi < prefix.len)
 	{
-		char tc = (target[ti] >= 'A' && target[ti] <= 'Z') ? target[ti] + 32 : target[ti];
-		char pc = (prefix[pi] >= 'A' && prefix[pi] <= 'Z') ? prefix[pi] + 32 : prefix[pi];
+		char tc = target[ti].to_lower();
+		char pc = prefix[pi].to_lower();
 		if (tc == pc)
 		{
 			pi++;

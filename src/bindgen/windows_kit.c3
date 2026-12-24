@@ -1,5 +1,4 @@
 module lsp::bindgen;
-
 import std;
 
 faultdef MSVC_CRT_NOT_FOUND, WINDOWS_SDK_NOT_FOUND, UNSUPPORTED_KERNEL_ARCH;
@@ -7,7 +6,8 @@ faultdef MSVC_CRT_NOT_FOUND, WINDOWS_SDK_NOT_FOUND, UNSUPPORTED_KERNEL_ARCH;
 struct WindowsKit
 {
 	String root;
-	bool is_kernel; // A km/ header: km/, km/crt/ and shared/ replace um/, shared/, ucrt/ and the MSVC CRT.
+	<* A km/ header: km/, km/crt/ and shared/ replace um/, shared/, ucrt/ and the MSVC CRT. *>
+	bool is_kernel;
 }
 
 <*

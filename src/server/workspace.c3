@@ -61,7 +61,7 @@ fn void LspWorkspace.init(&self, Allocator allocator)
 
 <*
  Frees the message of every diagnostic in `list` and empties it.
- @param [&in] list
+ @param [&inout] list
 *>
 fn void free_messages(List{LspDiagnostic}* list, Allocator allocator) @local
 {
@@ -71,7 +71,7 @@ fn void free_messages(List{LspDiagnostic}* list, Allocator allocator) @local
 
 <*
  Frees every list in `map`, with its messages, and empties the map.
- @param [&in] map
+ @param [&inout] map
 *>
 fn void free_lists(HashMap{String, List{LspDiagnostic}}* map, Allocator allocator) @local
 {

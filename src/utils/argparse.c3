@@ -289,7 +289,6 @@
  ```
 *>
 module std::os::argparse;
-
 import std::io, std::os::env;
 
 excuse { MISSING_ARGUMENT, ILLEGAL_OPTION, HELP_REQUESTED, OUT_OF_BOUNDS, INVALID_VALUE, INVALID_ENUM_VALUE, END_OF_ARGS }
@@ -389,7 +388,7 @@ fn bool ArgParser.has_value(ArgParser* self)
 	if (next_arg.starts_with("-"))
 	{
 		// If it's a single "-" or a negative number (like "-10"), it is a valid value
-		if (next_arg.len == 1 || (next_arg[1] >= '0' && next_arg[1] <= '9'))
+		if (next_arg.len == 1 || next_arg[1].is_digit())
 		{
 			return true;
 		}

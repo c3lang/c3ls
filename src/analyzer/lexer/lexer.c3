@@ -1,10 +1,5 @@
 module analyzer::lexer;
-
-import analyzer::core;
-
-import std::io;
-import std::collections::list;
-import std::sort;
+import analyzer::core, std::io, std::collections::list, std::sort;
 
 fn void Lexer.init(&self, AnalyzerContext* ctx, String buffer, bool emit_comments = false)
 {
@@ -138,8 +133,8 @@ fn bool is_all_upper(String text)
 	for (usz idx = 0; idx < text.len; idx++)
 	{
 		char character = text[idx];
-		if (character >= 'a' && character <= 'z') return false;
-		if ((character >= 'A' && character <= 'Z') || character == '_') has_alpha = true;
+		if (character.is_lower()) return false;
+		if (character.is_upper() || character == '_') has_alpha = true;
 	}
 	return has_alpha;
 }
@@ -892,7 +887,7 @@ fn TokenKind categorize_identifier(Lexer* self, String text)
 	if (base.len > 0)
 	{
 		char first_char = base[0];
-		if (first_char >= 'A' && first_char <= 'Z')
+		if (first_char.is_upper())
 		{
 			if (is_all_upper(base))
 			{

@@ -1,29 +1,18 @@
 module lsp::bindgen;
-
 import std;
 
-const sz CLANG_READ_CHUNK_SIZE = 65536;
+const sz CLANG_DIAGNOSTICS_CAPACITY = 65536;
 const String CLANG_ERROR_LIMIT = "-ferror-limit=50";
 
 faultdef
 CLANG_NOT_FOUND,
 CLANG_FAILED,
-INVALID_CLANG_OUTPUT;
-
-struct ClangOutput
-{
-	String stdout_str;
-	String stderr_str;
-}
+HEADER_HAS_ERRORS;
 
 <*
- Invokes clang on the header with `mode_args` and captures both stdout and stderr.
- @param allocator : "Allocator used for output strings."
- @param options   : "Bindgen configuration options."
- @param mode_args : "Flags selecting clang's output, e.g. an AST dump or preprocessed macros."
- @return          "Clang output containing stdout and stderr, or a fault on failure."
+ The clang command line that runs `mode_args` on the header.
 *>
-fn ClangOutput? run_clang_raw(Allocator allocator, BindgenOptions options, String[] mode_args)
+fn String[] clang_command(BindgenOptions options, String[] mode_args)
 {
 	String clang_bin = options.clang_path.len > 0 ? options.clang_path : "clang";
 
@@ -55,6 +44,12 @@ fn ClangOutput? run_clang_raw(Allocator allocator, BindgenOptions options, Strin
 		}
 	}
 
+	foreach (dir : options.fallback_include_dirs)
+	{
+		cmd.push("-idirafter");
+		cmd.push(dir);
+	}
+
 	foreach (def : options.defines)
 	{
 		if (def.len > 0)
@@ -65,61 +60,36 @@ fn ClangOutput? run_clang_raw(Allocator allocator, BindgenOptions options, Strin
 
 	cmd.push(options.header_path);
 
-	Process? proc = process::spawn(cmd.array_view(), options: ASYNC_OUTPUT | INHERIT_ENV);
-	if (catch proc)
-	{
-		return CLANG_NOT_FOUND~;
-	}
-	defer (void)proc.destroy();
-
-	DString stdout_buf;
-	stdout_buf.init(allocator);
-	DString stderr_buf;
-	stderr_buf.init(allocator);
-	while (true)
-	{
-		bool exited = !(proc.is_running() ?? false);
-		bool got_output = drain_pipe(&proc, &stdout_buf, true) | drain_pipe(&proc, &stderr_buf, false);
-		if (exited) break;
-		if (!got_output) thread::sleep_ms(1);
-	}
-
-	return {
-		.stdout_str = stdout_buf.str_view(),
-		.stderr_str = stderr_buf.str_view()
-	};
+	return cmd.array_view();
 }
 
 <*
- Appends whatever a non-blocking stdout or stderr pipe currently holds. Reading both pipes in turn
- keeps a full stderr pipe from blocking the child while stdout is still being read.
- @return "Whether anything was read."
+ What clang prints to stdout for the header with `mode_args`. Errors in the header are left to `check_header`.
 *>
-fn bool drain_pipe(Process* proc, DString* out, bool is_stdout) @local
+fn String? run_clang(Allocator allocator, BindgenOptions options, String[] mode_args)
 {
-	char[CLANG_READ_CHUNK_SIZE] chunk;
-	bool got_output;
-	while (try n = (is_stdout ? proc.read_stdout(&chunk, chunk.len) : proc.read_stderr(&chunk, chunk.len)))
-	{
-		if (n <= 0) break;
-		out.append((String)chunk[:n]);
-		got_output = true;
-	}
-	return got_output;
+	Process proc = process::spawn(clang_command(options, mode_args), INHERIT_ENV, err: process::DISCARD) ?? CLANG_NOT_FOUND~!;
+	defer (void)proc.destroy();
+	File stdout = proc.stdout();
+	DString output;
+	output.init(allocator);
+	io::copy_to(&stdout, &output)!;
+	if (proc.join()! != 0 && output.len() == 0) return CLANG_FAILED~;
+	return output.str_view();
 }
 
 <*
- Extracts the first missing header file path from Clang's stderr diagnostics.
+ Extracts the first missing header file path from clang's diagnostics.
  Matches: fatal error: '<header.h>' file not found
 *>
-fn String extract_missing_header_from_stderr(String stderr_str)
+fn String extract_missing_header(String diagnostics)
 {
 	const String PATTERN = "fatal error: '";
 	const String SUFFIX = "' file not found";
 
-	if (try idx = stderr_str.index_of(PATTERN))
+	if (try idx = diagnostics.index_of(PATTERN))
 	{
-		String rest = stderr_str[idx + PATTERN.len..];
+		String rest = diagnostics[idx + PATTERN.len..];
 		if (try end_idx = rest.index_of(SUFFIX))
 		{
 			return rest[:end_idx].trim();
@@ -130,74 +100,37 @@ fn String extract_missing_header_from_stderr(String stderr_str)
 }
 
 <*
- Invokes clang with diagnostic self-healing:
- If a header file is missing, searches system and sibling include paths,
- adds the directory to include_dirs, and retries automatically.
+ Checks that clang accepts the header. For each missing include, adds the system or sibling directory that has it to
+ `fallback_include_dirs` and checks again.
+ @param [&inout] options
+ @param [&inout] diagnostics : "What clang printed last."
+ @return? CLANG_NOT_FOUND, HEADER_HAS_ERRORS
 *>
-fn String? run_clang_ast_dump(Allocator allocator, BindgenOptions* options)
+fn void? check_header(Allocator allocator, BindgenOptions* options, String* diagnostics)
 {
-	const int MAX_SELF_HEAL_ATTEMPTS = 6;
+	const int MAX_ATTEMPTS = 64;
 
-	for (int attempt = 0; attempt < MAX_SELF_HEAL_ATTEMPTS; attempt++)
+	*diagnostics = "";
+	char[] buffer = alloc::new_array(allocator, char, CLANG_DIAGNOSTICS_CAPACITY);
+	for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++)
 	{
-		ClangOutput? out = run_clang_raw(allocator, *options, { "-Xclang", "-ast-dump=json", "-fsyntax-only" });
-		if (catch err = out)
-		{
-			return err~;
-		}
+		int exit_code;
+		*diagnostics = process::run_capture_stdout(buffer, clang_command(*options, { "-fsyntax-only" }), STDERR_TO_STDOUT | INHERIT_ENV, exit_code: &exit_code) ?? CLANG_NOT_FOUND~!;
+		if (exit_code == 0) return;
 
-		String stdout_str = out.stdout_str.trim();
-		String stderr_str = out.stderr_str;
-
-		String missing = extract_missing_header_from_stderr(stderr_str);
+		String missing = extract_missing_header(*diagnostics);
 		if (should_use_msvc_sdk_for(*options, missing))
 		{
 			configure_windows_kit(options, find_msvc_sdk_windows_kit(options.target)!)!;
 			continue;
 		}
-		if (missing.len > 0)
-		{
-			sz prev_count = options.include_dirs.len;
-			String? found_dir = find_missing_header_directory(*options, missing);
-			if (try dir = found_dir)
-			{
-				add_unique_include(options, dir.copy(allocator));
-				if (options.include_dirs.len > prev_count)
-				{
-					continue;
-				}
-			}
-		}
-
-		if (stdout_str.len == 0 || !stdout_str.starts_with("{"))
-		{
-			if (stderr_str.len > 0)
-			{
-				log::error("Clang stderr: %s", stderr_str);
-			}
-			return INVALID_CLANG_OUTPUT~;
-		}
-
-		return stdout_str;
+		if (missing.len == 0) return HEADER_HAS_ERRORS~;
+		String directory = find_missing_header_directory(*options, missing) ?? HEADER_HAS_ERRORS~!;
+		sz known_dirs = options.fallback_include_dirs.len;
+		add_unique_fallback_include(options, directory.copy(allocator));
+		if (options.fallback_include_dirs.len == known_dirs) return HEADER_HAS_ERRORS~;
 	}
-
-	return INVALID_CLANG_OUTPUT~;
-}
-<*
- Invokes clang's preprocessor keeping #define directives in place, with line markers naming their files.
-*>
-fn String? run_clang_macro_dump(Allocator allocator, BindgenOptions options)
-{
-	ClangOutput out = run_clang_raw(allocator, options, { "-E", "-dD" })!;
-	if (out.stdout_str.len == 0)
-	{
-		if (out.stderr_str.len > 0)
-		{
-			log::error("Clang stderr: %s", out.stderr_str);
-		}
-		return INVALID_CLANG_OUTPUT~;
-	}
-	return out.stdout_str;
+	return HEADER_HAS_ERRORS~;
 }
 
 <*
@@ -222,10 +155,10 @@ fn String build_probe(String header_path, String[] sections)
 }
 
 <*
- Runs clang on a probe source that includes the header followed by `sections`, returning the AST JSON.
- Invalid probes are expected, so the error limit is lifted.
+ Runs clang on a probe source that includes the header followed by `sections`. Invalid probes are expected, so
+ the error limit is lifted.
 *>
-fn String? run_clang_probe(Allocator allocator, BindgenOptions options, String[] sections)
+fn String? run_clang_probe(Allocator allocator, BindgenOptions options, String[] sections, String[] dump_args)
 {
 	Path probe = unique_temp_path("c3_bindgen_probe", ".c")!;
 	String header = (String)options.header_path.to_absolute_path(tmem)!;
@@ -233,11 +166,29 @@ fn String? run_clang_probe(Allocator allocator, BindgenOptions options, String[]
 	defer (void)file::delete(probe);
 
 	options.header_path = (String)probe;
-	ClangOutput out = run_clang_raw(allocator, options, { "-Xclang", "-ast-dump=json", "-fsyntax-only", "-ferror-limit=0" })!;
-	if (!out.stdout_str.starts_with("{"))
+	List{String} args;
+	args.tinit();
+	foreach (arg : dump_args)
 	{
-		if (out.stderr_str.len > 0) log::error("Clang stderr: %s", out.stderr_str);
-		return INVALID_CLANG_OUTPUT~;
+		args.push("-Xclang");
+		args.push(arg);
 	}
-	return out.stdout_str;
+	args.push_all({ "-fsyntax-only", "-fno-spell-checking", "-ferror-limit=0" });
+	return run_clang(allocator, options, args.array_view());
+}
+
+<*
+ The declarations of a probe section whose names contain `name`. Clang prints each as a JSON document of its own.
+*>
+fn ClangNode[]? probe_declarations(BindgenOptions options, String section, String name)
+{
+	String documents = run_clang_probe(tmem, options, { section }, { "-ast-dump=json", "-ast-dump-filter=".tconcat(name) })!;
+	List{ClangNode} declarations;
+	declarations.tinit();
+	while (try end = documents.index_of("\n}\n"))
+	{
+		declarations.push(json::unmarshal(tmem, documents[:end + 2], ClangNode))!;
+		documents = documents[end + 3..];
+	}
+	return declarations.array_view();
 }
