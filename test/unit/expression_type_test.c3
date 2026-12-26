@@ -213,7 +213,8 @@ fn void main()
 	sz generic = source.index_of("total();\n\nmodule")!!;
 	assert((hover::hover(&proj, u, { .line = source[:exact].count("\n"), .character = 14 }) ?? "").contains("double[<*>].total"));
 	LspPosition at_generic = { .line = source[:generic].count("\n"), .character = 41 };
-	assert((hover::hover(&proj, u, at_generic) ?? "").contains("Declared for `double[<*>]`, `float[<*>]`"));
+	String both = hover::hover(&proj, u, at_generic) ?? "";
+	assert(both.contains("double[<*>].total") && both.contains("float[<*>].total"), "%s", both);
 	assert(definition::goto_definition(&proj, u, at_generic)!!.len == 2);
 	assert(!(hover::hover(&proj, u, at_generic) ?? "").contains("Macro Expansion"));
 }

@@ -131,7 +131,16 @@ struct CtEvaluator
 	SourceFile* sf;
 	NodeArray params;
 	CtValue[] args;
+	<* Generic arguments of the declaration `sf` writes the expression in. *>
+	GenericBinding binding;
+	<* Set, if given, when the value depends on the compilation target. *>
+	bool* varies;
 	int depth;
+}
+
+fn void CtEvaluator.set_varies(&self)
+{
+	if (self.varies) *self.varies = true;
 }
 
 <*
@@ -163,10 +172,14 @@ fn CtValue? CtEvaluator.value(&self, Node* expr)
 		case GROUP_EXPR:
 			return self.value(expr.as(GroupExpr).inner);
 		case TYPE_EXPR:
-			return { .kind = TYPE, .type = resolve(self.context, self.sf, expr) };
+			return { .kind = TYPE, .type = substitute(self.context, resolve(self.context, self.sf, expr), self.binding) };
 		case CT_REFLECT_EXPR:
 			return self.reflected(expr.as(CtReflectExpr).inner_expr);
+		case CT_FEATURE_EXPR:
+			self.set_varies();
+			return { .kind = BOOLEAN, .boolean = any_feature_list_holds(self.context, self.context.features, self.sf, expr.as(CtFeatureExpr).expr_list) };
 		case COMPILER_CONST_EXPR:
+			self.set_varies();
 			return target_constant(self.context.target, expr.as(CompilerConstExpr).name.text);
 		case IDENT_EXPR:
 			return self.named(expr.as(IdentExpr));
@@ -252,7 +265,9 @@ fn CtValue? CtEvaluator.named(&self, IdentExpr* ident)
 	}
 	if (decl.kind != VAR_DECL || !decl.as(VarDecl).var_flags.is_const) return NOT_FOUND~;
 	Node* init        = (decl.as(VarDecl).init_expr.get() ?? NOT_FOUND~)!;
-	CtEvaluator inner = { .context = self.context, .sf = source_file::file_of(self.context, decl)!, .depth = self.depth + 1 };
+	// Platform code can declare the constant differently.
+	if (has_feat(self.context, decl)) self.set_varies();
+	CtEvaluator inner = { .context = self.context, .sf = source_file::file_of(self.context, decl)!, .varies = self.varies, .depth = self.depth + 1 };
 	return inner.value(init);
 }
 
@@ -317,6 +332,7 @@ fn CtValue? CtEvaluator.binary(&self, BinaryExpr* be)
 
 <*
  What the macro `call` invokes returns, its `$` parameters bound to the call's arguments.
+ @param [&in] call
  @return? NOT_FOUND
 *>
 fn CtValue? CtEvaluator.call(&self, CallExpr* call)
@@ -334,7 +350,8 @@ fn CtValue? CtEvaluator.call(&self, CallExpr* call)
 		args[idx] = self.value(call.args[idx])!;
 	}
 	CtEvaluator body = {
-		.context = self.context, .sf = source_file::file_of(self.context, target.decl)!, .params = mac.params, .args = args, .depth = self.depth + 1
+		.context = self.context, .sf = source_file::file_of(self.context, target.decl)!, .params = mac.params, .args = args, .varies = self.varies,
+		.depth = self.depth + 1
 	};
 	// A macro returning nothing has no value.
 	return body.returned((mac.body.get() ?? NOT_FOUND~)!) ?? NOT_FOUND~;

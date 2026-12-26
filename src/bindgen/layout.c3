@@ -315,7 +315,7 @@ fn TypeLayout CTranslationUnit.declared_layout(&self, String c3_name)
 fn TypeLayout CTranslationUnit.natural_layout(&self, CStruct* st)
 {
 	sz end;
-	uint alignment = 1;
+	sz alignment = 1;
 	foreach (f : st.fields)
 	{
 		TypeLayout field = self.layout_of(f.type);
@@ -354,18 +354,18 @@ fn bool CTranslationUnit.lay_out(&self, CStruct* st, bool is_packed = false)
 {
 	st.is_packed = is_packed;
 	sz end;
-	uint alignment = 1;
+	sz alignment = 1;
 	for (sz i = 0; i < st.fields.len(); i++)
 	{
 		CField* f = st.fields.get_ref(i);
 		Type* type = f.bit_width >= 0 ? f.bitstruct_type : f.type;
 		if (!type) continue;
 		TypeLayout field = self.layout_of(type);
-		uint own = is_packed ? 1 : field.alignment;
+		sz own = is_packed ? 1 : field.alignment;
 		if (!st.is_union)
 		{
 			if (mem::aligned_offset(end, own) > f.offset) return false;
-			uint needed = own;
+			sz needed = own;
 			bool is_natural = field.alignment <= st.layout.alignment && mem::aligned_offset(end, field.alignment) == f.offset;
 			if (is_natural && f.offset > end) needed = field.alignment;
 			while (mem::aligned_offset(end, needed) < f.offset) needed *= 2;
@@ -408,7 +408,7 @@ fn void CTranslationUnit.place_bitstructs(&self, CStruct* st)
 		{
 			used_end = st.fields.get(i + 1).offset;
 		}
-		else if (mem::aligned_offset(used_end, (sz)st.layout.alignment) != st.layout.size)
+		else if (mem::aligned_offset(used_end, st.layout.alignment) != st.layout.size)
 		{
 			used_end = st.layout.size;
 		}

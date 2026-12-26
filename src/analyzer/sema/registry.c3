@@ -9,6 +9,7 @@ fn void Registry.init(&self, Allocator alloc)
 	self.attrmacros.init(alloc);
 	self.methods_by_type.init(alloc);
 	self.vector_methods.init(alloc);
+	self.type_aliases.init(alloc);
 	self.features.init(alloc);
 	self.unqualified.init(alloc);
 }
@@ -21,6 +22,7 @@ fn void Registry.free(&self)
 	self.attrmacros.free();
 	self.methods_by_type.free();
 	self.vector_methods.free();
+	self.type_aliases.free();
 	self.features.free();
 	self.unqualified.free();
 }
@@ -149,6 +151,25 @@ fn void register_type(AnalyzerContext* context, SourceFile* sf, Module* mod, Nod
 	}
 
 	register_named(context, &context.registry.types, sf, mod, node);
+	if (node.kind == ALIAS_DECL) register_type_alias(context, sf, mod, node);
+}
+
+<*
+ Indexes the type alias `node` under the name of each type it may stand for.
+*>
+fn void register_type_alias(AnalyzerContext* context, SourceFile* sf, Module* mod, Node* node) @local
+{
+	AliasDecl* alias_decl = node.as(AliasDecl);
+	if (alias_decl.alias_kind != TYPE_ALIAS) return;
+	List{Node*} targets;
+	targets.tinit();
+	cursor::add_alias_targets(alias_decl.target.get() ?? null, &targets);
+	foreach (target : targets)
+	{
+		// A function type has no methods.
+		if (target.kind == TYPE_EXPR && target.as(TypeExpr).type_kind == TYPE_FUNCTION) continue;
+		index(context, &context.registry.type_aliases, sf, mod, node, cursor::raw_type_identifier(target) ?? "");
+	}
 }
 
 fn void register_function(AnalyzerContext* context, SourceFile* sf, Module* mod, Node* node)

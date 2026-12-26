@@ -78,3 +78,15 @@ fn void stdlib_symbol_renameable_from_stdlib_file() @test
 		assert(in_app && in_std, "app=%s std=%s", in_app, in_std);
 	};
 }
+
+fn void a_member_shared_with_the_stdlib_is_not_renamed() @test
+{
+	stdlib_fixture::@with_stdlib_project(; LspProject* proj)
+	{
+		String source = "module app;\nimport std::io;\n$featdef CUSTOM;\nstruct Local { int size; }\nfn bool Local.is_absolute(&self) => true;\nalias Chosen = $feat(CUSTOM) ? Path : Local;\nfn bool run(Chosen* chosen) => chosen.is_absolute();\n";
+		proj.workspace.process_file(APP_PATH, source);
+		Uri app = uri::from_file_path(tmem, APP_PATH);
+		assert(definition::goto_definition(proj, app, pos_of(source, "is_absolute();"))!!.len > 1);
+		assert(@catch(rename::rename(proj, app, pos_of(source, "is_absolute(&self)"), "other")) == NOT_FOUND);
+	};
+}

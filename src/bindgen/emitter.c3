@@ -322,7 +322,7 @@ fn void emit_bitfield_members(DString* sb, List{CField}* fields, sz start_idx, s
 	}
 }
 
-fn void emit_alignment(DString* sb, uint alignment) @local
+fn void emit_alignment(DString* sb, sz alignment) @local
 {
 	if (alignment) sb.appendf(" @align(%d)", alignment);
 }

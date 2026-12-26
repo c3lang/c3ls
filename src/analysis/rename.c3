@@ -27,10 +27,18 @@ fn LspRange? prepare_rename(LspProject* project, Uri uri, LspPosition pos)
 	if (decl.kind == TYPE_EXPR && constants::is_primitive(name.text)) return NOT_FOUND~;
 	if (references::decl_symbol_name(decl) != name.text) return NOT_FOUND~;
 
-	// Stdlib symbols are only renamed while editing the stdlib itself.
-	if (try decl_file = source_file::file_of(project.workspace.ctx, decl) && server::is_stdlib_file(decl_file.path) && !server::is_stdlib_file(uri.path)) return NOT_FOUND~;
+	if (is_foreign(project, uri, decl)) return NOT_FOUND~;
 
 	return analysis::to_lsp_range(name.range);
+}
+
+<*
+ Whether `decl` is in the stdlib and `uri` is not: stdlib symbols are only renamed while editing the stdlib itself.
+*>
+fn bool is_foreign(LspProject* project, Uri uri, Node* decl) @local
+{
+	if (server::is_stdlib_file(uri.path)) return false;
+	return server::is_stdlib_file(source_file::file_of(project.workspace.ctx, decl).path) ?? false;
 }
 
 alias TextEditList = List{TextEdit};
@@ -41,7 +49,13 @@ fn WorkspaceEdit? rename(LspProject* project, Uri uri, LspPosition pos, String n
 	if (new_name.len == 0) return NOT_FOUND~;
 	prepare_rename(project, uri, pos)!;
 
-	LspLocation[] refs = references::find_references(project, uri, pos, {.includeDeclaration = true })!;
+	List{Node*} targets;
+	targets.tinit();
+	LspLocation[] refs = references::linked_references(project, uri, pos, &targets)!;
+	foreach (target : targets)
+	{
+		if (is_foreign(project, uri, target)) return NOT_FOUND~;
+	}
 	if (refs.len == 0) return NOT_FOUND~;
 
 	FileEditsMap edits_per_file;

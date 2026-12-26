@@ -39,6 +39,8 @@ bitstruct NodeFlags : ushort
 	bool is_synthetic;
 	<* Its type is being inferred; reaching it again is a cycle. *>
 	bool is_resolving;
+	<* The type an alias stands for is being chosen; its condition can name the alias itself. *>
+	bool is_choosing;
 }
 
 struct Node

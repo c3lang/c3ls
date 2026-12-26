@@ -707,6 +707,7 @@ fn void close_switch(FormatterContext* ctx)
 <*
  Source lines from the end of the previous token to the start of `tok`,
  0 for the first one.
+ @param [&in] ctx
 *>
 fn int lines_since_prev(FormatterContext* ctx, Token tok) => ctx.prev_token.kind != ERROR ? tok.start.line - ctx.prev_token.end().line : 0;
 

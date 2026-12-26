@@ -52,6 +52,26 @@ fn String property_hover(String signature, String ct_eval, String doc) @local
 }
 
 <*
+ Signatures of `members`, one per line; fields are followed by their type's name.
+*>
+fn String member_signatures(AnalyzerContext* context, SourceFile* sf, Location loc, Node*[] members) @local
+{
+	DString out;
+	out.tinit();
+	out.append("```c3\n");
+	foreach (member : members)
+	{
+		String signature = declaration::signature(context, member, analysis::get_node_symbol_name(member), single_line: true);
+		out.append(query::bind_text(context, signature, query::member_binding_at(context, sf, loc, member)));
+		if (member.kind != STRUCT_DECL) out.append(';');
+		if (!@ok(query::receiver_type_expr(member))) out.appendf(" // %s", query::member_owner(context, member) ?? "");
+		out.append('\n');
+	}
+	out.append("```");
+	return out.str_view();
+}
+
+<*
  Hover text at `pos`. On a documented keyword its doc follows whatever the code there shows,
  such as the declaration it starts or the value it evaluates to; alone it comes after the keyword's syntax.
 *>
@@ -296,6 +316,8 @@ fn String? code_hover(LspProject* project, SourceFile* sf, Location loc) @local
 	String symbol_name = analysis::get_node_symbol_name(decl_node);
 	if (symbol_name.len == 0 && decl_node.kind != MODULE_DECL && decl_node.kind != PATH_EXPR) return "";
 
+	if (overloads.len() > 1 && @ok(query::member_owner(project.workspace.ctx, decl_node))) return member_signatures(project.workspace.ctx, sf, loc, overloads.array_view());
+
 	String doc_comment = declaration::docs(decl_node);
 	if (doc_comment.len == 0 && decl_node.kind == ATTRIBUTE_DECL)
 	{
@@ -307,12 +329,9 @@ fn String? code_hover(LspProject* project, SourceFile* sf, Location loc) @local
 	md_buf.append(declaration::header(project.workspace.ctx, decl_node, symbol_name, binding));
 	if (overloads.len() > 1)
 	{
-		bool are_methods = @ok(query::receiver_type_expr(decl_node));
-		md_buf.append(are_methods ? "\n\nDeclared for " : "\n\nAmbiguous, declared in ");
 		foreach (idx, overload : overloads)
 		{
-			if (idx > 0) md_buf.append(", ");
-			md_buf.appendf("`%s`", are_methods ? cursor::spelling(query::receiver_type_expr(overload), tmem) ?? "" : query::module_of(project.workspace.ctx, overload));
+			md_buf.appendf("%s`%s`", idx ? ", " : "\n\nAmbiguous, declared in ", query::module_of(project.workspace.ctx, overload));
 		}
 	}
 	if (doc_comment.len > 0) md_buf.appendf("\n\n%s", doc_comment);

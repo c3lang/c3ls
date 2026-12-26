@@ -30,7 +30,7 @@ struct BindgenOptions
 struct TypeLayout
 {
 	sz size;
-	uint alignment;
+	sz alignment;
 }
 
 <*
@@ -72,7 +72,7 @@ struct CField
 	<* For the first of adjacent bitfields, the type of their bitstruct; null if it would be empty. *>
 	Type* bitstruct_type;
 	<* The `@align` it needs to be where C has it; 0 for none. *>
-	uint alignment;
+	sz alignment;
 }
 
 <*
@@ -103,7 +103,7 @@ struct CStruct
 	TypeLayout layout;
 	<* What it needs to have the layout of C: `@packed`, and an `@align` or 0 for none. *>
 	bool is_packed;
-	uint alignment;
+	sz alignment;
 	<* C expression of an object of this record, naming its fields in clang probes; empty if unnameable. *>
 	String c_object;
 	List{CField} fields;
@@ -317,6 +317,7 @@ fn String capitalize_ascii(Allocator allocator, String name)
 
 <*
  `name`, cut to what C3 allows, with a number after it if it is in `seen`, which it is added to.
+ @param [&inout] seen
 *>
 fn String deduplicate_name(HashSet{String}* seen, String name, Allocator allocator)
 {

@@ -93,6 +93,7 @@ fn sz Lexer.token_at(&self, Location loc)
 
 <*
  Never equal, so a binary search ends at the first token starting at or after `loc`.
+ @param [&in] loc
 *>
 fn int token_starts_before(Token token, Token unused, Location* loc) @local => token.start.before(*loc) ? -1 : 1;
 
@@ -107,6 +108,7 @@ fn bool Lexer.in_comment(&self, Location loc)
 
 <*
  Never equal, so a binary search ends past every comment starting at or before `loc`.
+ @param [&in] loc
 *>
 fn int comment_starts_after(Comment comment, Comment unused, Location* loc) @local
 {

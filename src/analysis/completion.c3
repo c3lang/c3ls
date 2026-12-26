@@ -81,6 +81,7 @@ struct Context
 
 <*
  Replaces the typed prefix with `text`; needed where the client does not count the prefix's sigil as part of the word.
+ @param [&in] ctx
 *>
 fn TextEdit* replace_typed(Context* ctx, String text) @local
 {
@@ -1033,6 +1034,8 @@ struct GlobalMatch @local
 }
 
 <*
+ @param [&in] ctx
+ @param [&inout] matches
  @param qualifier_mod : "Module the inserted name is qualified with; empty for none"
  @param is_type : "Whether `node` declares a type, whose qualifier `add_best_matches` decides"
  @require mod.len > 0 : "The tie-break in `ranked_match_before` assumes `data` has a module"
@@ -1488,26 +1491,24 @@ fn void provide_methods_for_type(Context* ctx, List{CompletionItem}* items, Type
 	foreach (source : query::method_sources(actx, ctx.sf, ctx.loc, type))
 	{
 		bool any_element = query::has_unknown_element(actx, source);
-		List{DeclInfo*} candidates;
-		candidates.tinit();
-		if (try by_type = actx.registry.methods_by_type.get(query::method_key(source))) candidates.push(by_type);
-		if (any_element) candidates.push_all(actx.registry.vector_methods.tvalues());
-		String owner = query::type_name(source.generic_base());
-		foreach (head : candidates)
+		List{DeclInfo*} candidates = query::method_candidates(actx, source);
+		if (any_element)
 		{
-			for (DeclInfo* m = head; m; m = m.next)
+			foreach (head : actx.registry.vector_methods.tvalues()) query::add_chain(&candidates, head);
+		}
+		String owner = query::type_name(source.generic_base());
+		foreach (candidate : candidates)
+		{
+			Node* method = candidate.node;
+			String name = cursor::decl_name(method).text ?? "";
+			if (name.len > 0 && fuzzy_match(name, ctx.prefix)
+				&& query::receiver_matches(actx, method, source, any_element)
+				&& query::is_symbol_accessible_at(actx, ctx.sf, ctx.loc, method, candidate.mod)
+				&& query::compiled_for(actx, ctx.sf, ctx.loc, method, &platforms)
+				&& query::if_conditions_hold(actx, method, source)
+				&& seen_methods.add(name))
 			{
-				Node* method = m.node;
-				String name = cursor::decl_name(method).text ?? "";
-				if (name.len > 0 && fuzzy_match(name, ctx.prefix)
-					&& query::receiver_matches(actx, method, source, any_element)
-					&& query::is_symbol_accessible_at(actx, ctx.sf, ctx.loc, method, m.mod)
-					&& query::compiled_for(actx, ctx.sf, ctx.loc, method, &platforms)
-					&& query::if_conditions_hold(actx, method, source)
-					&& seen_methods.add(name))
-				{
-					add_symbol_completion(ctx, items, name, method, owner, ctx.prefix, member_of_type: true);
-				}
+				add_symbol_completion(ctx, items, name, method, owner, ctx.prefix, member_of_type: true);
 			}
 		}
 	}
@@ -1638,6 +1639,7 @@ fn void collect_already_set_fields(Context* ctx, HashSet{String}* out_set) @loca
 <*
  Offers the field `field` named `name`; in a designated initializer it inserts `.name = `.
  @param [&in] ctx
+ @param [&inout] items
 *>
 fn void add_field(Context* ctx, List{CompletionItem}* items, Node* field, String name, String detail) @local
 {
@@ -1780,6 +1782,71 @@ fn bool provide_ct_properties(Context* ctx, List{CompletionItem}* items, CtValue
 }
 
 <*
+ Members of a value of type `type`, or of what a pointer `type` points to; of a designated initializer, its fields.
+ @param [&in] ctx
+ @param [&in] type
+*>
+fn void provide_members(Context* ctx, List{CompletionItem}* items, Type* type) @local
+{
+	AnalyzerContext* actx = ctx.ws.ctx;
+	Node* base_expr = ctx.base;
+	if (type.kind == TYPE_POINTER) type = type.inner;
+	String type_label = query::type_name(type.generic_base());
+
+	HashSet{String} seen_methods;
+	seen_methods.tinit();
+
+	Node*? type_node = query::decl_of(actx, type, ctx.sf, ctx.loc);
+	if (try type_node && type_node.kind == ENUM_DECL)
+	{
+		// `Color.` names the enum itself: its values; a value of it has its properties.
+		if (base_expr && base_expr.kind == TYPE_EXPR)
+		{
+			provide_enum_variants(ctx, items, type_node, type_label, ctx.prefix);
+			if (takes_member_ref(ctx)) provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
+		}
+		else
+		{
+			provide_value_properties(ctx, items, type);
+			provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
+		}
+		provide_methods_for_type(ctx, items, type, &seen_methods);
+		return;
+	}
+
+	provide_value_properties(ctx, items, type);
+
+	Type* flat = query::flatten(actx, type);
+	if (flat && flat.kind == TYPE_VECTOR) inject_vector_swizzles(items, ctx.prefix, flat);
+
+	if (try type_node && type_node.kind == INTERFACE_DECL) provide_interface_methods(ctx, items, type_node, &seen_methods);
+
+	// Typedefs and aliases keep the fields of the struct they stand for; only an inline typedef keeps the methods.
+	if (try fields_node = query::decl_of(actx, flat, ctx.sf, ctx.loc) && fields_node.kind == STRUCT_DECL)
+	{
+		HashSet{String} seen_fields;
+		seen_fields.tinit();
+		if (ctx.is_designated_initializer)
+		{
+			collect_already_set_fields(ctx, &seen_fields);
+		}
+		// Platform code built for several targets gets the fields of each of their variants.
+		List{Node*} variants;
+		variants.tinit();
+		query::usable_variants(actx, ctx.sf, ctx.loc, fields_node, &variants);
+		foreach (variant : variants)
+		{
+			if (variant.kind == STRUCT_DECL) collect_struct_fields_recursive(ctx, items, variant, &seen_fields);
+		}
+	}
+
+	if (!ctx.is_designated_initializer)
+	{
+		provide_methods_for_type(ctx, items, type, &seen_methods);
+	}
+}
+
+<*
  @param [&in] ctx
 *>
 fn bool provide_member_access(Context* ctx, List{CompletionItem}* items)
@@ -1860,62 +1927,20 @@ fn bool provide_member_access(Context* ctx, List{CompletionItem}* items)
 				AnalyzerContext* actx = ctx.ws.ctx;
 				Node* base_expr = ctx.base;
 				Type* type = ctx.is_designated_initializer ? ctx.designated_type : base_expr ? query::type_of(actx, ctx.sf, base_expr, base_expr.range.start) : null;
-				// An alias is the type it names; members of a pointer are those of what it points to.
-				type = query::canonical(actx, query::value_type(type));
-				if (type && type.kind == TYPE_POINTER) type = query::canonical(actx, type.inner);
-				if (!type) return false;
-				String type_label = query::type_name(type.generic_base());
-
-				HashSet{String} seen_methods;
-				seen_methods.tinit();
-
-				Node*? type_node = query::decl_of(actx, type, ctx.sf, ctx.loc);
-				if (try type_node && type_node.kind == ENUM_DECL)
+				List{Type*} types = query::possible_types(actx, type);
+				if (!types.len()) return false;
+				HashSet{String} seen;
+				seen.tinit();
+				foreach (possible : types)
 				{
-					// `Color.` names the enum itself: its values; a value of it has its properties.
-					if (base_expr && base_expr.kind == TYPE_EXPR)
+					List{CompletionItem} members;
+					members.tinit();
+					provide_members(ctx, &members, possible);
+					foreach (member : members)
 					{
-						provide_enum_variants(ctx, items, type_node, type_label, ctx.prefix);
-						if (takes_member_ref(ctx)) provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
+						if (!seen.contains(member.label)) items.push(member);
 					}
-					else
-					{
-						provide_value_properties(ctx, items, type);
-						provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
-					}
-					provide_methods_for_type(ctx, items, type, &seen_methods);
-					return true;
-				}
-
-				provide_value_properties(ctx, items, type);
-
-				Type* flat = query::flatten(actx, type);
-				if (flat && flat.kind == TYPE_VECTOR) inject_vector_swizzles(items, ctx.prefix, flat);
-
-				if (try type_node && type_node.kind == INTERFACE_DECL) provide_interface_methods(ctx, items, type_node, &seen_methods);
-
-				// Typedefs and aliases keep the fields of the struct they stand for; only an inline typedef keeps the methods.
-				if (try fields_node = query::decl_of(actx, flat, ctx.sf, ctx.loc) && fields_node.kind == STRUCT_DECL)
-				{
-					HashSet{String} seen_fields;
-					seen_fields.tinit();
-					if (ctx.is_designated_initializer)
-					{
-						collect_already_set_fields(ctx, &seen_fields);
-					}
-					// Platform code built for several targets gets the fields of each of their variants.
-					List{Node*} variants;
-					variants.tinit();
-					query::usable_variants(actx, ctx.sf, ctx.loc, fields_node, &variants);
-					foreach (variant : variants)
-					{
-						if (variant.kind == STRUCT_DECL) collect_struct_fields_recursive(ctx, items, variant, &seen_fields);
-					}
-				}
-
-				if (!ctx.is_designated_initializer)
-				{
-					provide_methods_for_type(ctx, items, type, &seen_methods);
+					foreach (member : members) seen.add(member.label);
 				}
 				return true;
 			}
@@ -2043,6 +2068,8 @@ fn AttributeTargetKind attribute_target(Context* ctx) @local
 <*
  Names of the values handled by the cases of `switch_node` other than the
  one at `loc`: `RED` for `case RED:` and `case Color.RED:`.
+ @param [&in] switch_node
+ @param [&inout] out_set
 *>
 fn void collect_already_handled_cases(Node* switch_node, Location loc, HashSet{String}* out_set) @local
 {
@@ -2421,6 +2448,8 @@ fn CompletionItem[]? resolve(LspProject* project, Uri uri, LspPosition pos, Comp
 <*
  Client order: by `sortText`, the label when it has none, then by label;
  same-named symbols of different modules by `data`, which holds the module.
+ @param [&in] first
+ @param [&in] second
 *>
 fn int ranked_before(CompletionItem* first, CompletionItem* second) @local
 {

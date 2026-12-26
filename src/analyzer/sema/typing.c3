@@ -1,5 +1,5 @@
 module analyzer::sema::query;
-import analyzer, std::collections::list, std::collections::fixedlist;
+import analyzer, std::collections::list;
 
 <*
  Generic parameters and the types bound to them.
@@ -247,7 +247,7 @@ fn Node*? decl_of(AnalyzerContext* context, Type* type, SourceFile* sf = null, L
 		Node* child  = cursor::find_member_in_type(holder, base.name)!;
 		return child.kind == STRUCT_DECL ? child : NOT_FOUND~;
 	}
-	foreach (entry : ranked(context, sf, loc, context.registry.types.get(base.qname) ?? (DeclInfo*)null))
+	foreach (entry : ranked(context, sf, loc, context.registry.types.get(base.qname) ?? null))
 	{
 		if (entry.node) return entry.node;
 	}
@@ -255,12 +255,13 @@ fn Node*? decl_of(AnalyzerContext* context, Type* type, SourceFile* sf = null, L
 }
 
 <*
- The types the alias or typedef `type` stands for, with its generic arguments bound: two for an alias
- chosen by a ternary. None for any other type.
+ Types the alias or typedef `type` stands for, generic arguments bound. For a ternary, the chosen type is
+ first, then any other possible one.
 *>
-fn FixedList{Type*, 2} alias_target_types(AnalyzerContext* context, Type* type)
+fn List{Type*} alias_target_types(AnalyzerContext* context, Type* type)
 {
-	FixedList{Type*, 2} out;
+	List{Type*} out;
+	out.tinit(2);
 	Node*? decl = decl_of(context, type);
 	if (catch decl) return out;
 	GenericBinding binding = binding_of(context, type);
@@ -271,15 +272,22 @@ fn FixedList{Type*, 2} alias_target_types(AnalyzerContext* context, Type* type)
 		case ALIAS_DECL:
 			Node*? target = decl.as(AliasDecl).target.get();
 			if (catch target) break;
-			if (target.kind == TERNARY_EXPR)
+			if (decl.flags.is_choosing) break;
+			@scope(decl.flags.is_choosing)
 			{
-				if (Type* then_type = resolve_in_place(context, target.as(TernaryExpr).then_expr)) out.push(substitute(context, then_type, binding));
-				if (Type* else_type = resolve_in_place(context, target.as(TernaryExpr).else_expr)) out.push(substitute(context, else_type, binding));
-			}
-			else if (Type* aliased = alias_target(context, target))
-			{
-				out.push(substitute(context, aliased, binding));
-			}
+				decl.flags.is_choosing = true;
+				bool varies;
+				if (Type* chosen = alias_target(context, target, binding, &varies)) out.push(chosen);
+				if (out.len() && !varies) return out;
+				List{Node*} branches;
+				branches.tinit();
+				cursor::add_alias_targets(target, &branches);
+				foreach (branch : branches)
+				{
+					Type* possible = alias_target(context, branch, binding, null);
+					if (possible && !out.contains(possible)) out.push(possible);
+				}
+			};
 		default:
 			break;
 	}
@@ -287,14 +295,15 @@ fn FixedList{Type*, 2} alias_target_types(AnalyzerContext* context, Type* type)
 }
 
 <*
- The type an alias's target `target` names: a type, or a compile-time value that is one, as a macro
- returning a `typeid`.
+ The type an alias's target `target` names, with `binding` applied: a type, or a compile-time value that
+ is one, as a macro returning a `typeid`. Sets `varies`, if given, when it depends on the compilation target.
  @param [&in] target
 *>
-fn Type* alias_target(AnalyzerContext* context, Node* target) @local
+fn Type* alias_target(AnalyzerContext* context, Node* target, GenericBinding binding, bool* varies) @local
 {
-	if (target.kind == TYPE_EXPR) return resolve_in_place(context, target);
-	return ct_value(context, source_file::file_of(context, target) ?? null, target).named_type() ?? null;
+	if (target.kind == TYPE_EXPR) return substitute(context, resolve_in_place(context, target), binding);
+	CtEvaluator eval = { .context = context, .sf = source_file::file_of(context, target) ?? null, .binding = binding, .varies = varies };
+	return substitute(context, eval.value(target).named_type() ?? null, binding);
 }
 
 <*
@@ -310,7 +319,7 @@ fn Type* aliased(AnalyzerContext* context, Type* type, bool inline_only = false)
 	if (catch decl) return null;
 	if (decl.kind != TYPEDEF_DECL && decl.kind != ALIAS_DECL) return null;
 	if (inline_only && decl.kind == TYPEDEF_DECL && !decl.as(TypedefDecl).is_inline) return null;
-	FixedList{Type*, 2} targets = alias_target_types(context, type);
+	List{Type*} targets = alias_target_types(context, type);
 	return targets.len() ? targets[0] : null;
 }
 
@@ -338,12 +347,95 @@ fn Type* canonical(AnalyzerContext* context, Type* type)
 }
 
 <*
- Whether `first` and `second` are the same known type, aliases followed. An unknown type is the same as none.
+ Types a value of `type` can have, aliases followed, also behind a pointer. The target's own choice is first.
 *>
-fn bool same_type(AnalyzerContext* context, Type* first, Type* second)
+fn List{Type*} possible_types(AnalyzerContext* context, Type* type)
 {
-	Type* canonical_first = canonical(context, first);
-	return canonical_first && canonical_first == canonical(context, second);
+	List{Type*} out;
+	out.tinit();
+	foreach (each : expand_aliases(context, value_type(type)))
+	{
+		if (each.kind != TYPE_POINTER)
+		{
+			out.push(each);
+			continue;
+		}
+		foreach (inner : expand_aliases(context, each.inner)) out.push(context.lookup.pointer_to(inner));
+	}
+	return out;
+}
+
+<*
+ Types `type` stands for, aliases followed.
+*>
+fn List{Type*} expand_aliases(AnalyzerContext* context, Type* type) @local
+{
+	List{Type*} out;
+	out.tinit();
+	List{Type*} followed;
+	followed.tinit();
+	if (type) add_unaliased(context, type, &out, &followed);
+	return out;
+}
+
+<*
+ Adds what `type` stands for to `out`; `followed` holds the aliases already seen.
+ @param [&in] type
+ @param [&inout] out
+ @param [&inout] followed
+*>
+fn void add_unaliased(AnalyzerContext* context, Type* type, List{Type*}* out, List{Type*}* followed) @local
+{
+	if (out.contains(type) || followed.contains(type)) return;
+	List{Type*} targets;
+	if (followed.len() < MAX_ALIAS_DEPTH && is_alias(context, type)) targets = alias_target_types(context, type);
+	if (!targets.len())
+	{
+		out.push(type);
+		return;
+	}
+	followed.push(type);
+	foreach (target : targets) add_unaliased(context, target, out, followed);
+}
+
+<*
+ Whether `first` and `second` are the same known type, aliases followed. An unknown type is the same as none.
+ With `is_open`, unknown types, generic parameters and missing arguments match anything.
+*>
+fn bool same_type(AnalyzerContext* context, Type* first, Type* second, bool is_open = false)
+{
+	first = canonical(context, first);
+	second = canonical(context, second);
+	if (!first || !second) return is_open;
+	if (first == second) return true;
+	if (is_open && (first.kind == TYPE_GENERIC_PARAM || second.kind == TYPE_GENERIC_PARAM)) return true;
+	if (first.kind != second.kind || first.variadic != second.variadic) return false;
+	if (first.kind == TYPE_CONSTANT) return is_open && may_be_equal(first.name, second.name);
+	if (first.kind == TYPE_NAMED)
+	{
+		if (first.generic_base() != second.generic_base()) return false;
+		if (!first.args.len || !second.args.len) return is_open;
+	}
+	else
+	{
+		if (!first.inner || !second.inner || !same_type(context, first.inner, second.inner, is_open)) return false;
+		if (first.len != second.len && !(is_open && may_be_equal(first.len, second.len))) return false;
+	}
+	if (first.args.len != second.args.len) return false;
+	foreach (idx, arg : first.args)
+	{
+		if (!same_type(context, arg, second.args[idx], is_open)) return false;
+	}
+	return true;
+}
+
+<*
+ Whether the constants written `first` and `second` can be equal: only two integers are known not to be.
+*>
+fn bool may_be_equal(String first, String second) @local
+{
+	if (try first_value = first.to_int128() && try second_value = second.to_int128()) return first_value == second_value;
+	return true;
 }
 
 <*

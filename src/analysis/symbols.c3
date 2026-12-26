@@ -45,6 +45,7 @@ fn SymbolInformation[]? get_document_symbols(LspProject* project, Uri uri)
 <*
  Symbols whose full name, `Container.name`, contains `query`, ignoring case, named by it:
  clients filter the results by name, as VS Code's workspace symbol search does.
+ @param [&in] project
 *>
 fn SymbolInformation[]? query_workspace_symbols(LspProject* project, String query)
 {

@@ -51,9 +51,11 @@ fn bool opens_scope(NodeKind kind)
 macro @resolving(Node* decl; @body) @local
 {
 	if (decl.flags.is_resolving) return;
-	decl.flags.is_resolving = true;
-	defer decl.flags.is_resolving = false;
-	@body();
+	@scope(decl.flags.is_resolving)
+	{
+		decl.flags.is_resolving = true;
+		@body();
+	};
 }
 
 <*
@@ -893,7 +895,7 @@ fn Node*? find_type_node_in_context(AnalyzerContext* context, SourceFile* sf, St
 	if (caller_mod.len > 0)
 	{
 		String local_qname = string::tformat("%s::%s", caller_mod, type_name);
-		if (try accessible = @first_accessible(context, sf, loc, context.registry.types.get(local_qname) ?? (DeclInfo*)null)) return accessible;
+		if (try accessible = @first_accessible(context, sf, loc, context.registry.types.get(local_qname) ?? null)) return accessible;
 	}
 
 	Node* found = find_unqualified(context, sf, loc, type_name)!;
@@ -903,19 +905,56 @@ fn Node*? find_type_node_in_context(AnalyzerContext* context, SourceFile* sf, St
 <*
  Whether the method `method` applies to a value of type `target`: its receiver is that type, or an array
  or vector of inferred length, as `int[*]`, taking those of its element of any length. With `any_element`,
- the elements are not compared.
+ the elements are not compared. A method of one instance, as `List{int}`, applies to that instance only.
 *>
 fn bool receiver_matches(AnalyzerContext* context, Node* method, Type* target, bool any_element = false)
 {
-	Type* receiver = canonical(context, resolve_in_place(context, receiver_type_expr(method) ?? null));
 	target = canonical(context, target);
-	if (!receiver || !target) return false;
-	receiver = receiver.generic_base();
-	target = target.generic_base();
-	if (receiver == target) return true;
+	if (!target) return false;
+	foreach (receiver : possible_types(context, resolve_in_place(context, receiver_type_expr(method) ?? null)))
+	{
+		if (receiver_fits(context, receiver, target, any_element)) return true;
+	}
+	return false;
+}
+
+<*
+ Whether methods declared on `receiver` apply to `target`; see `receiver_matches`.
+ @param [&in] receiver
+ @param [&in] target
+*>
+fn bool receiver_fits(AnalyzerContext* context, Type* receiver, Type* target, bool any_element) @local
+{
+	if (receiver.generic_base() == target.generic_base()) return same_type(context, receiver, target, is_open: true);
 	if (receiver.kind != target.kind || (receiver.kind != TYPE_ARRAY && receiver.kind != TYPE_VECTOR)) return false;
 	if (receiver.len != "*" && receiver.len != target.len) return false;
 	return any_element || same_type(context, receiver.inner, target.inner);
+}
+
+<*
+ Methods that may apply to `type`, by its name or an alias's; check with `receiver_matches`.
+*>
+fn List{DeclInfo*} method_candidates(AnalyzerContext* context, Type* type)
+{
+	Registry* registry = &context.registry;
+	List{DeclInfo*} out;
+	out.tinit();
+	List{String} names;
+	names.tinit();
+	names.push(method_key(type));
+	// Aliases whose type only evaluation tells may lead to any type.
+	names.push("");
+	for (sz idx = 0; idx < names.len(); idx++)
+	{
+		add_chain(&out, registry.methods_by_type.get(names[idx]) ?? null);
+		@each_declaration(registry.type_aliases, names[idx]; DeclInfo* entry)
+		{
+			String alias_name = cursor::decl_name(entry.node).text ?? "";
+			bool leads_on = registry.methods_by_type.has_key(alias_name) || registry.type_aliases.has_key(alias_name);
+			if (leads_on && !names.contains(alias_name)) names.push(alias_name);
+		};
+	}
+	return out;
 }
 
 fn Node*? first_callable(AnalyzerContext* context, DeclInfo* head, SourceFile* sf = null, Location loc = { -1, -1 })
@@ -951,7 +990,7 @@ fn Node*? find_symbol_in_module(AnalyzerContext* context, Module* mod, String sy
 	if (try callable = find_callable_in_module(context, mod, symbol_name, sf, loc)) return callable;
 
 	String qname = string::tformat("%s::%s", mod.name, symbol_name);
-	if (try accessible = @first_accessible(context, sf, loc, context.registry.types.get(qname) ?? (DeclInfo*)null)) return accessible;
+	if (try accessible = @first_accessible(context, sf, loc, context.registry.types.get(qname) ?? null)) return accessible;
 
 	foreach (stmt : mod.nodes)
 	{
@@ -994,12 +1033,17 @@ fn bool has_unknown_element(AnalyzerContext* context, Type* type)
  preferring one declared in `caller_mod`, or null. With `all`, every such
  method is added to it in declaration order and the first is returned.
 *>
-fn Node* pick_method(AnalyzerContext* context, DeclInfo* candidates, String name, Type* type, SourceFile* sf, Location loc, String caller_mod, List{Node*}* all = null, bool any_element = false) @local
+fn Node* pick_method(AnalyzerContext* context, DeclInfo*[] candidates, String name, Type* type, SourceFile* sf, Location loc, String caller_mod, List{Node*}* all = null, bool any_element = false) @local
 {
-	Node* found = null;
-	foreach (candidate : ranked(context, sf, loc, candidates))
+	List{DeclInfo*} named;
+	named.tinit();
+	foreach (candidate : candidates)
 	{
-		if (cursor::spelling(candidate.node, tmem).strip_prefix("@") != name) continue;
+		if ((cursor::decl_name(candidate.node).text ?? "").strip_prefix("@") == name) named.push(candidate);
+	}
+	Node* found = null;
+	foreach (candidate : rank_entries(context, sf, loc, named.array_view()))
+	{
 		if (!receiver_matches(context, candidate.node, type, any_element)) continue;
 		if (sf && !is_symbol_accessible_at(context, sf, loc, candidate.node, candidate.mod)) continue;
 		if (all)
@@ -1090,12 +1134,13 @@ fn Member? find_method(AnalyzerContext* context, Type* type, String method_name,
 	String caller_mod = caller_module(sf, loc);
 	foreach (source : method_sources(context, sf, loc, type))
 	{
-		DeclInfo* by_type = context.registry.methods_by_type.get(method_key(source)) ?? null;
-		if (Node* method = pick_method(context, by_type, name, source, sf, loc, caller_mod)) return { method, source };
+		if (Node* method = pick_method(context, method_candidates(context, source).array_view(), name, source, sf, loc, caller_mod)) return { method, source };
 		if (has_unknown_element(context, source))
 		{
-			DeclInfo* on_vectors = context.registry.vector_methods.get(name) ?? null;
-			if (Node* method = pick_method(context, on_vectors, name, source, sf, loc, caller_mod, overloads, true)) return { method, source };
+			List{DeclInfo*} on_vectors;
+			on_vectors.tinit();
+			add_chain(&on_vectors, context.registry.vector_methods.get(name) ?? null);
+			if (Node* method = pick_method(context, on_vectors.array_view(), name, source, sf, loc, caller_mod, overloads, true)) return { method, source };
 		}
 		if (try decl = decl_of(context, source, sf, loc) && decl.kind == INTERFACE_DECL)
 		{
@@ -1563,6 +1608,7 @@ fn VarDecl*? CallTarget.param_taking(&self, sz position)
 
 <*
  Target of `call`, resolved through its name token.
+ @param [&in] call
 *>
 fn CallTarget call_target(AnalyzerContext* context, SourceFile* sf, CallExpr* call)
 {
@@ -1577,6 +1623,7 @@ fn CallTarget call_target(AnalyzerContext* context, SourceFile* sf, CallExpr* ca
 
 <*
  Target called through the callee name `name`, the member of `access` if not null.
+ @param [&in] name
 *>
 fn CallTarget target_of(AnalyzerContext* context, SourceFile* sf, Node* name, AccessExpr* access, GenericIdentExpr* generic) @local
 {
@@ -1745,6 +1792,7 @@ fn Type* param_type(AnalyzerContext* context, SourceFile* sf, CallTarget target,
 <*
  Type a macro without a declared return type gives `call`: that of its `return` values, when they agree,
  with the call's type and generic arguments bound.
+ @param [&in] call
 *>
 fn Type* macro_result_type(AnalyzerContext* context, SourceFile* sf, CallExpr* call) @local
 {
@@ -1805,6 +1853,7 @@ fn Type* bind_type_arguments(AnalyzerContext* context, Type* type, CallTarget ta
 <*
  Type of the parameter receiving argument `arg` of `call`, or null.
  `arg` is either a positional argument or the value of a named one.
+ @param [&in] call
 *>
 fn Type* call_param_type(AnalyzerContext* context, SourceFile* sf, CallExpr* call, Node* arg, String arg_name) @local
 {
@@ -2170,10 +2219,11 @@ fn Node*? enclosing_switch(SourceFile* sf, Location loc)
 <*
  If `target` is the field identifier of a `.field` designator inside an
  initializer list, set `is_designator` and return the field declaration
- (null when the initialized type cannot be determined).
+ (null when the initialized type cannot be determined). `overloads`, if given, receives that of every type
+ it can be.
  @param [&out] is_designator
 *>
-fn Node*? resolve_designator_field(AnalyzerContext* context, SourceFile* sf, Node* target, bool* is_designator)
+fn Node*? resolve_designator_field(AnalyzerContext* context, SourceFile* sf, Node* target, bool* is_designator, List{Node*}* overloads)
 {
 	*is_designator = false;
 	if (!target || target.kind != IDENT_EXPR) return NOT_FOUND~;
@@ -2191,8 +2241,26 @@ fn Node*? resolve_designator_field(AnalyzerContext* context, SourceFile* sf, Nod
 	Node*[] view = stack.array_view();
 	Type* owner = expected_type(context, sf, view, level - 1);
 	Type* base = designator_chain_type(context, sf, owner, designator.path.get() ?? null) ?: owner;
-	if (!base) return NOT_FOUND~;
-	return find_member(context, base, target.as(IdentExpr).ident.text, sf).node;
+	return member_of_possible_types(context, sf, base, target.as(IdentExpr).ident.text, {-1, -1}, overloads, fields_only: true);
+}
+
+<*
+ First member `name` among the types `type` can be. `overloads`, if given, receives all of them.
+ @return? NOT_FOUND
+*>
+fn Node*? member_of_possible_types(AnalyzerContext* context, SourceFile* sf, Type* type, String name, Location loc, List{Node*}* overloads, bool fields_only = false) @local
+{
+	Node*? first = NOT_FOUND~;
+	foreach (possible : possible_types(context, type))
+	{
+		Member? member = fields_only ? NOT_FOUND~ : find_method(context, possible, name, sf, loc, overloads);
+		Node*? node = (member ?? find_member(context, possible, name, sf, loc)).node;
+		if (catch node) continue;
+		if (!overloads) return node;
+		if (!overloads.contains(node)) overloads.push(node);
+		if (!@ok(first)) first = node;
+	}
+	return first;
 }
 
 <*
@@ -2541,7 +2609,7 @@ struct OperatorMatch
 {
 	Node* method;
 	MatchLevel level;
-	<* The type declaring `method`: the operand's type, or what an alias of it names. *>
+	<* The operand's type, its aliases followed. *>
 	Type* owner;
 }
 
@@ -2553,16 +2621,9 @@ struct OperatorMatch
 *>
 fn OperatorMatch operator_method(AnalyzerContext* context, SourceFile* sf, Type* type, OverloadKind kind, bool reverse = false, Type* other = null, Location loc = { -1, -1 })
 {
-	Type* current = value_type(type);
-	for (int depth = 0; depth < MAX_ALIAS_DEPTH && current; depth++)
-	{
-		OperatorMatch found = declared_operator_method(context, sf, current, kind, reverse, other, loc);
-		if (found.method) return found;
-		// A typedef, even an inline one, is a type of its own without the overloads of what it wraps.
-		if (!is_alias(context, current)) return {};
-		current = aliased(context, current);
-	}
-	return {};
+	// A typedef, even an inline one, is a type of its own without the overloads of what it wraps.
+	Type* operand = canonical(context, value_type(type));
+	return operand ? declared_operator_method(context, sf, operand, kind, reverse, other, loc) : {};
 }
 
 <*
@@ -2575,7 +2636,7 @@ fn OperatorMatch declared_operator_method(AnalyzerContext* context, SourceFile* 
 	OperatorMatch found;
 	if (type.kind != TYPE_NAMED) return found;
 	GenericBinding binding = binding_of(context, type);
-	foreach (op : ranked(context, sf, loc, context.registry.methods_by_type.get(method_key(type)) ?? (DeclInfo*)null))
+	foreach (op : rank_entries(context, sf, loc, method_candidates(context, type).array_view()))
 	{
 		if (found.level == EXACT) break;
 		Node* method = op.node;
@@ -2917,19 +2978,22 @@ fn Type* unary_type(AnalyzerContext* context, SourceFile* sf, UnaryExpr* ue, Loc
 *>
 fn GenericBinding member_binding(AnalyzerContext* context, SourceFile* sf, Type* receiver, Node* member)
 {
-	Type* current = receiver_value(receiver);
 	bool is_method = @ok(receiver_type_expr(member));
-	for (int depth = 0; depth < MAX_ALIAS_DEPTH && current; depth++)
+	foreach (possible : possible_types(context, receiver))
 	{
-		// An alias is the type it names, with that type's arguments.
-		current = canonical(context, current);
-		Node*? decl = decl_of(context, current, sf);
-		if (catch decl) break;
-		bool declared = is_method
-			? receiver_matches(context, member, current, true)
-			: decl.range.contains_range(member.range) && ((source_file::file_of(context, decl) == source_file::file_of(context, member)) ?? false);
-		if (declared) return binding_of(context, current);
-		current = embedded_type(context, current, decl);
+		Type* current = receiver_value(possible);
+		for (int depth = 0; depth < MAX_ALIAS_DEPTH && current; depth++)
+		{
+			// An alias is the type it names, with that type's arguments.
+			current = canonical(context, current);
+			Node*? decl = decl_of(context, current, sf);
+			if (catch decl) break;
+			bool declared = is_method
+				? receiver_matches(context, member, current, true)
+				: decl.range.contains_range(member.range) && ((source_file::file_of(context, decl) == source_file::file_of(context, member)) ?? false);
+			if (declared) return binding_of(context, current);
+			current = embedded_type(context, current, decl);
+		}
 	}
 	return {};
 }
@@ -3086,6 +3150,32 @@ fn Node*? TypeNameScope.resolve(&self, Ident* name)
 }
 
 <*
+ Name of the type the method, field or nested type `decl` is declared for.
+ @return? NOT_FOUND
+*>
+fn String? member_owner(AnalyzerContext* context, Node* decl)
+{
+	if (try receiver = receiver_type_expr(decl)) return cursor::spelling(receiver, tmem);
+	Node* top = enclosing_top_level(source_file::file_of(context, decl)!, decl.range.start)!;
+	if (top == decl || (top.kind != STRUCT_DECL && top.kind != ENUM_DECL && top.kind != INTERFACE_DECL)) return NOT_FOUND~;
+	return cursor::decl_name(top).text;
+}
+
+<*
+ Every declaration the symbol at `loc` stands for: a member of each type its receiver can be, otherwise one.
+*>
+fn List{Node*}? declarations_at(AnalyzerContext* context, SourceFile* sf, Location loc)
+{
+	List{Node*} found;
+	found.tinit();
+	Node* first = resolve_symbol_at(context, sf, loc, &found)!;
+	if (found.len() > 1 && @ok(member_owner(context, first))) return found;
+	found.clear();
+	found.push(first);
+	return found;
+}
+
+<*
  Declaration the symbol at `loc` refers to; see `resolve_name` for `overloads`.
  @param [&in] context
 *>
@@ -3165,7 +3255,7 @@ fn Node*? resolve_symbol_at(AnalyzerContext* context, SourceFile* sf, Location l
 	}
 
 	bool is_designator;
-	Node*? designated = resolve_designator_field(context, sf, target_node, &is_designator);
+	Node*? designated = resolve_designator_field(context, sf, target_node, &is_designator, overloads);
 	if (is_designator) return designated;
 
 	List{Node*} stack = ancestors_of(sf, target_node);
@@ -3196,7 +3286,8 @@ fn Range name_range(Node* node) @local
  Declaration the name `target_node` at `loc` refers to. `access` is the
  member access whose member it is, or null when it is no member.
  `overloads` receives every fitting declaration when more than one fits: the
- methods of a vector of a generic element, or those an ambiguous name could be.
+ methods of a vector of a generic element, the members of each type an alias may choose, or those an
+ ambiguous name could be.
  @param [&in] context
  @param [&in] target_node
 *>
@@ -3233,8 +3324,7 @@ fn Node*? resolve_name(AnalyzerContext* context, SourceFile* sf, Node* target_no
 		AccessExpr* acc = access;
 		Type* receiver_type = type_of(context, sf, acc.left, loc);
 		if (!receiver_type) return NOT_FOUND~;
-		if (try method = find_method(context, receiver_type, symbol_name, sf, loc, overloads)) return method.node;
-		return find_member(context, receiver_type, symbol_name, sf, loc).node;
+		return member_of_possible_types(context, sf, receiver_type, symbol_name, loc, overloads);
 	}
 
 	List{Node*} chain;

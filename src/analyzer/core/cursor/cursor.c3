@@ -312,6 +312,24 @@ fn TypeExpr*? named_type(Node* node)
 *>
 fn String? raw_type_identifier(Node* node) => named_type(node).unresolved.name.text();
 
+<*
+ Adds what the alias target `target` may stand for to `out`: itself, or every branch of a ternary.
+*>
+fn void add_alias_targets(Node* target, List{Node*}* out)
+{
+	if (!target) return;
+	switch (target.kind)
+	{
+		case GROUP_EXPR:
+			add_alias_targets(target.as(GroupExpr).inner, out);
+		case TERNARY_EXPR:
+			add_alias_targets(target.as(TernaryExpr).then_expr, out);
+			add_alias_targets(target.as(TernaryExpr).else_expr, out);
+		default:
+			out.push(target);
+	}
+}
+
 struct FindAtContext
 {
 	Range target;

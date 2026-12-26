@@ -122,7 +122,7 @@ fn void? ConstantReader.evaluate(&self, BindgenOptions options)
 	foreach (&constant : probe_declarations(options, probe.str_view(), VALUE_PROBE_PREFIX)!)
 	{
 		String? value = find_node(constant, "ConstantExpr").text();
-		sz index = constant.name[VALUE_PROBE_PREFIX.len..].to_long()!;
+		sz index = constant.name[VALUE_PROBE_PREFIX.len..].to_int()!;
 		if (try value && !constant.isInvalid) self.values.set(self.expressions.get(index), value);
 	}
 }

@@ -17,11 +17,11 @@ fn NodeArray declared_interfaces(Node* decl) @local
 }
 
 <*
- Declaration of the type `type_expr`, written in `sf`, names.
+ Declaration of the type `type_expr`, written in `sf`, names, aliases followed.
 *>
 fn Node*? type_named_by(AnalyzerContext* context, SourceFile* sf, Node* type_expr) @local
 {
-	return query::named_type_decl(context, sf, type_expr);
+	return query::decl_of(context, query::canonical(context, query::resolve(context, sf, type_expr)), sf, type_expr.range.start);
 }
 
 fn LspLocation[] locations_of(LspProject* project, Uri uri, Node*[] nodes) @local
@@ -38,22 +38,19 @@ fn LspLocation[] locations_of(LspProject* project, Uri uri, Node*[] nodes) @loca
 
 <*
  Declarations whose interface list names `iface`: implementing types and extending interfaces.
+ @param [&in] context
 *>
 fn Node*[]? listers(AnalyzerContext* context, Node* iface) @local
 {
-	String name = cursor::decl_name(iface)!.text;
 	List{Node*} found;
 	found.tinit();
 	context.files.@each(; path, sf)
 	{
-		if (sf.mentions(name))
+		foreach (stmt : sf.ast.statements)
 		{
-			foreach (stmt : sf.ast.statements)
+			foreach (entry : declared_interfaces(stmt))
 			{
-				foreach (entry : declared_interfaces(stmt))
-				{
-					if (try named = type_named_by(context, sf, entry) && named == iface && !found.contains(stmt)) found.push(stmt);
-				}
+				if (try named = type_named_by(context, sf, entry) && named == iface && !found.contains(stmt)) found.push(stmt);
 			}
 		}
 	};
@@ -113,20 +110,23 @@ fn Node*? owning_interface(AnalyzerContext* context, Node* decl) @local
 fn LspLocation[]? find_implementations(LspProject* project, Uri uri, LspPosition pos)
 {
 	AnalyzerContext* context = project.workspace.ctx;
-	Node* decl = analysis::decl_at(project, uri, pos)!;
+	SourceFile* sf = project.workspace.get_source_file_by_path(uri.path)!;
 
 	List{Node*} found;
 	found.tinit();
-	if (decl.kind == INTERFACE_DECL)
+	foreach (decl : query::declarations_at(context, sf, analysis::to_location(pos))!)
 	{
-		found.push_all(implementers(context, decl)!);
-	}
-	else if (try iface = owning_interface(context, decl))
-	{
-		String method = cursor::decl_name(decl)!.text;
-		foreach (type : implementers(context, iface)!)
+		if (decl.kind == INTERFACE_DECL)
 		{
-			if (try impl = own_method(context, type, method)) found.push(impl);
+			found.push_all(implementers(context, decl)!);
+		}
+		else if (try iface = owning_interface(context, decl))
+		{
+			String method = cursor::decl_name(decl)!.text;
+			foreach (type : implementers(context, iface)!)
+			{
+				if (try impl = own_method(context, type, method) && !found.contains(impl)) found.push(impl);
+			}
 		}
 	}
 
@@ -160,22 +160,28 @@ fn Node*[]? all_interfaces(AnalyzerContext* context, Node* type) @local
 fn LspLocation[]? find_declarations(LspProject* project, Uri uri, LspPosition pos)
 {
 	AnalyzerContext* context = project.workspace.ctx;
-	Node* decl = analysis::decl_at(project, uri, pos)!;
+	SourceFile* sf = project.workspace.get_source_file_by_path(uri.path)!;
 
 	List{Node*} found;
 	found.tinit();
-	if (try receiver = query::receiver_type_expr(decl) && try type = type_named_by(context, source_file::file_of(context, decl)!, receiver))
+	foreach (decl : query::declarations_at(context, sf, analysis::to_location(pos))!)
 	{
-		String method = cursor::decl_name(decl)!.text;
-		foreach (iface : all_interfaces(context, type)!)
+		bool implements;
+		if (try receiver = query::receiver_type_expr(decl) && try type = type_named_by(context, source_file::file_of(context, decl)!, receiver))
 		{
-			foreach (candidate : iface.as(InterfaceDecl).methods)
+			String method = cursor::decl_name(decl)!.text;
+			foreach (iface : all_interfaces(context, type)!)
 			{
-				if (try name = cursor::decl_name(candidate) && name.text == method) found.push(candidate);
+				foreach (candidate : iface.as(InterfaceDecl).methods)
+				{
+					if ((cursor::decl_name(candidate).text ?? "") != method) continue;
+					implements = true;
+					if (!found.contains(candidate)) found.push(candidate);
+				}
 			}
 		}
+		if (!implements) found.push(decl);
 	}
-	if (!found.len()) found.push(decl);
 
 	return locations_of(project, uri, found.array_view());
 }

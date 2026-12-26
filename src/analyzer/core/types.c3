@@ -141,6 +141,8 @@ struct Registry
 	<* Methods declared on a vector type, by method name: in generic code a vector's element can be a
 	   parameter, which names no type to find them by. *>
 	DeclMap vector_methods;
+	<* Type aliases by the name of their target; under the empty name, those only evaluation can tell. *>
+	DeclMap type_aliases;
 	DeclMap features;
 	<* Declarations other modules name without their module, by name: types, attributes and `@builtin` ones. *>
 	DeclMap unqualified;

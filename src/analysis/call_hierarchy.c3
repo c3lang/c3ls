@@ -37,24 +37,38 @@ fn ChildVisitResult enter(Node* node, Node* parent, void* data) @local
 	if (is_callable(node)) walk.caller = node;
 	if (node.kind != CALL_EXPR || !walk.caller) return RECURSE;
 
-	CallTarget target = query::call_target(walk.context, walk.sf, node.as(CallExpr));
-	Node* callee = target.decl;
-	if (!callee || !is_callable(callee)) return RECURSE;
-	if (walk.target && callee != walk.target) return RECURSE;
+	CallExpr* call = node.as(CallExpr);
+	CallTarget target = query::call_target(walk.context, walk.sf, call);
+	if (!target.decl || !is_callable(target.decl)) return RECURSE;
+	List{Node*} callees;
+	callees.tinit();
+	callees.push(target.decl);
+	// The receiver can be several types.
+	if (call.callee.kind == ACCESS_EXPR) callees = query::declarations_at(walk.context, walk.sf, target.name.range.start) ?? callees;
 	LspRange range = analysis::to_lsp_range(target.name.range);
-
-	Node* key = walk.target ? walk.caller : callee;
-	foreach (&group : walk.groups)
+	if (!walk.target)
 	{
-		if (group.decl != key) continue;
-		group.ranges.push(range);
-		return RECURSE;
+		foreach (callee : callees) walk.add(callee, range);
 	}
-	CallGroup group = { .decl = key };
+	else if (callees.contains(walk.target))
+	{
+		walk.add(walk.caller, range);
+	}
+	return RECURSE;
+}
+
+fn void CallWalk.add(&self, Node* decl, LspRange range)
+{
+	foreach (&group : self.groups)
+	{
+		if (group.decl != decl) continue;
+		group.ranges.push(range);
+		return;
+	}
+	CallGroup group = { .decl = decl };
 	group.ranges.tinit();
 	group.ranges.push(range);
-	walk.groups.push(group);
-	return RECURSE;
+	self.groups.push(group);
 }
 
 fn ChildVisitResult exit(Node* node, Node* parent, void* data) @local
@@ -65,11 +79,14 @@ fn ChildVisitResult exit(Node* node, Node* parent, void* data) @local
 
 fn HierarchyItem[]? prepare(LspProject* project, Uri uri, LspPosition pos)
 {
-	Node* decl = analysis::decl_at(project, uri, pos)!;
-	if (!is_callable(decl)) return {};
-	HierarchyItem[] items = alloc::new_array(tmem, HierarchyItem, 1);
-	items[0] = analysis::hierarchy_item(project.workspace.ctx, decl)!;
-	return items;
+	SourceFile* sf = project.workspace.get_source_file_by_path(uri.path)!;
+	List{HierarchyItem} items;
+	items.tinit();
+	foreach (decl : query::declarations_at(project.workspace.ctx, sf, analysis::to_location(pos))!)
+	{
+		if (is_callable(decl)) items.push(analysis::hierarchy_item(project.workspace.ctx, decl)!);
+	}
+	return items.array_view();
 }
 
 fn CallHierarchyIncomingCall[]? incoming(LspProject* project, HierarchyItem item)

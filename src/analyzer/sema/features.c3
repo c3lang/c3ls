@@ -363,24 +363,39 @@ fn String[][] platform_feature_sets(AnalyzerContext* context, SourceFile* sf, Lo
  variants compiled for a platform that code is written for, then those
  compiled for the target, then the rest, each group in chain order.
 *>
-macro ranked(AnalyzerContext* context, SourceFile* sf, Location loc, head)
+fn DeclInfo*[] ranked(AnalyzerContext* context, SourceFile* sf, Location loc, DeclInfo* head)
 {
-	List{$Typeof(head)} out;
-	out.tinit();
-	if (!head) return out.array_view();
+	List{DeclInfo*} entries;
+	entries.tinit();
+	add_chain(&entries, head);
+	return rank_entries(context, sf, loc, entries.array_view());
+}
+
+fn void add_chain(List{DeclInfo*}* out, DeclInfo* head)
+{
+	for (DeclInfo* entry = head; entry; entry = entry.next) out.push(entry);
+}
+
+<*
+ `entries` in the order `ranked` gives.
+*>
+fn DeclInfo*[] rank_entries(AnalyzerContext* context, SourceFile* sf, Location loc, DeclInfo*[] entries)
+{
 	bool conditional;
-	for (var curr = head; curr && !conditional; curr = curr.next) conditional = curr.node && has_feat(context, curr.node);
-	if (!conditional || !sf)
+	foreach (entry : entries)
 	{
-		for (var curr = head; curr; curr = curr.next) out.push(curr);
-		return out.array_view();
+		conditional = entry.node && has_feat(context, entry.node);
+		if (conditional) break;
 	}
+	if (!conditional || !sf) return entries;
+	List{DeclInfo*} out;
+	out.tinit(entries.len);
 	String[][] platforms = platform_feature_sets(context, sf, loc);
 	for (int rank = 2; rank >= 0; rank--)
 	{
-		for (var curr = head; curr; curr = curr.next)
+		foreach (entry : entries)
 		{
-			if (variant_rank(context, sf, platforms, curr.node) == rank) out.push(curr);
+			if (variant_rank(context, sf, platforms, entry.node) == rank) out.push(entry);
 		}
 	}
 	return out.array_view();

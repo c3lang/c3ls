@@ -93,6 +93,7 @@ const int REQUEST_CANCELLED = -32800;
 
 <*
  Answers `message` with the RequestCancelled error, which a request the client cancelled still needs.
+ @param [&in] message
 *>
 fn void respond_cancelled(LspMessage* message)
 {
@@ -102,6 +103,7 @@ fn void respond_cancelled(LspMessage* message)
 
 <*
  Writes the JSON-RPC response to `message` carrying `result`.
+ @param [&in] message
 *>
 fn void respond(LspMessage* message, Result result) <Result>
 {
