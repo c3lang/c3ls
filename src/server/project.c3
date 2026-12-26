@@ -896,12 +896,33 @@ fn void LspProject.setup_source_groups(&self)
 	};
 }
 
-<*
- The directory a source pattern names, without its `/**` or `/*`.
-*>
-fn String pattern_dir(String pattern) @local
+struct SourcePattern @local
 {
-	return pattern.ends_with("/**") ? pattern.strip_suffix("/**") : pattern.strip_suffix("/*");
+	String path;
+	bool recursive;
+}
+
+<*
+ The file or directory an entry of `sources` names. Only `*` leaves out subdirectories.
+*>
+fn SourcePattern parse_source_pattern(String entry) @local
+{
+	if (entry == "**" || entry.ends_with("/**")) return { .path = entry.strip_suffix("**"), .recursive = true };
+	if (entry == "*" || entry.ends_with("/*")) return { .path = entry.strip_suffix("*"), .recursive = false };
+	return { .path = entry, .recursive = true };
+}
+
+<*
+ Whether c3c finds the file at `relative_path` when it searches a directory for sources.
+*>
+fn bool is_found_in_dir(String relative_path, bool recursive) @local
+{
+	while (try separator = relative_path.index_of_char(path::PREFERRED_SEPARATOR))
+	{
+		if (!recursive || utils::is_skipped_entry(relative_path[:separator], is_dir: true)) return false;
+		relative_path = relative_path[separator + 1..];
+	}
+	return !utils::is_skipped_entry(relative_path, is_dir: false);
 }
 
 fn bool LspProject.file_matches_patterns(&self, String file_path, String[] patterns)
@@ -916,7 +937,8 @@ fn bool LspProject.file_matches_patterns(&self, String file_path, String[] patte
 
 	foreach (source_entry : patterns)
 	{
-		Path? entry_path = base_path.tappend(pattern_dir(source_entry));
+		SourcePattern pattern = parse_source_pattern(source_entry);
+		Path? entry_path = base_path.tappend(pattern.path);
 		if (catch entry_path) continue;
 
 		$if env::WIN32:
@@ -928,7 +950,8 @@ fn bool LspProject.file_matches_patterns(&self, String file_path, String[] patte
 		$endif
 
 		String prefix = string::tformat("%s%c", e_str, (char)path::PREFERRED_SEPARATOR);
-		if (f_str == e_str || f_str.starts_with(prefix)) return true;
+		if (f_str == e_str) return true;
+		if (f_str.starts_with(prefix) && is_found_in_dir(f_str[prefix.len..], pattern.recursive)) return true;
 	}
 	return false;
 }
@@ -952,28 +975,24 @@ fn void load_source_group(LspProject* self, SourceGroup* group, bool from_disk =
 
 	foreach (source_entry : group.patterns)
 	{
-		String entry_str = pattern_dir(source_entry);
-		bool recursive = source_entry.ends_with("/**");
-		Path? entry_path = base_path.tappend(entry_str);
+		SourcePattern pattern = parse_source_pattern(source_entry);
+		Path? entry_path = base_path.tappend(pattern.path);
 		if (catch err = entry_path)
 		{
-			log::error("'%s' is not a valid directory layout: %s", entry_str, err);
+			log::error("'%s' is not a valid directory layout: %s", source_entry, err);
 			continue;
 		}
 
 		if (path::is_file(entry_path))
 		{
+			if (!utils::is_source_file(entry_path)) continue;
 			log::debug("Found source file in group '%s': %s", group.name, entry_path);
 			open_path(self, entry_path, from_disk);
 			continue;
 		}
 
-		PathList? paths = path::ls(tmem, entry_path, no_dirs: true, recursive: recursive, rebase: entry_path);
-		if (catch paths) continue;
-
-		foreach (matched : paths)
+		foreach (matched : utils::find_source_files(tmem, entry_path, pattern.recursive))
 		{
-			if (!matched.has_extension("c3") && !matched.has_extension("c3i")) continue;
 			log::debug("Found source file in group '%s': %s", group.name, matched);
 			open_path(self, matched, from_disk);
 		}
