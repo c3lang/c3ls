@@ -405,6 +405,7 @@ fn void ParseContext.parse_function_decl(&self, ClangNode* node)
 
 <*
  @param c_object : "C expression of an object of the record, or empty if it cannot be named."
+ @param [&in] node
 *>
 fn bool ParseContext.parse_record_fields(&self, ClangNode* node, String c_name, String c_object, List{CField}* fields)
 {

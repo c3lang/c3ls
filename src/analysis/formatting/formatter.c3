@@ -1569,6 +1569,7 @@ fn String? format_parsed(Allocator allocator, String source, ParsedSource* parse
 <*
  Contents of the adjacent `"` string literals from `*index` on, joined;
  leaves `*index` on the last one.
+ @param [&inout] index
 *>
 fn String joined_strings(Token[] tokens, sz* index) @local
 {

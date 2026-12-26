@@ -291,6 +291,7 @@ fn void record_missing_type(HashSet{String}* known, List{String}* missing, Type*
 <*
  Drops typedefs that cannot be emitted as aliases: identity or builtin names, keywords,
  names taken by a struct or enum, and later duplicates. Breaks self-referential handles into void*.
+ @param [&inout] tu
 *>
 fn void cleanup_typedef_conflicts(CTranslationUnit* tu) @local
 {
@@ -329,6 +330,7 @@ fn void emit_alignment(DString* sb, sz alignment) @local
 
 <*
  Emits C structs and unions, and opaque declarations for missing types.
+ @param [&in] tu
 *>
 fn void emit_structs(DString* sb, CTranslationUnit* tu) @local
 {
