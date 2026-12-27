@@ -1845,6 +1845,7 @@ fn Type* bind_type_arguments(AnalyzerContext* context, Type* type, CallTarget ta
 		args.push(resolve(context, source_file::file_of(context, call) ?? null, call.args[ai]));
 	}
 	Type* bound = substitute(context, type, { params.array_view(), args.array_view() });
+	if (!bound) return null;
 	Type* root = bound;
 	while (root.inner && root.kind != TYPE_NAMED && root.kind != TYPE_FUNCTION) root = root.inner;
 	return root.kind == TYPE_GENERIC_PARAM && root.name.starts_with("$") ? null : bound;

@@ -60,7 +60,7 @@ fn GenericBinding binding_of(AnalyzerContext* context, Type* type)
 }
 
 <*
- `type` with the parameters of `binding` replaced by their arguments.
+ `type` with the parameters of `binding` replaced by their arguments; null when it is built on an unknown one.
 *>
 fn Type* substitute(AnalyzerContext* context, Type* type, GenericBinding binding)
 {
@@ -74,18 +74,29 @@ fn Type* substitute(AnalyzerContext* context, Type* type, GenericBinding binding
 				if (param == type) return idx < binding.args.len ? binding.args[idx] : type;
 			}
 			return type;
-		case TYPE_POINTER:  return lookup.pointer_to(substitute(context, type.inner, binding));
-		case TYPE_SLICE:    return lookup.slice_of(substitute(context, type.inner, binding));
-		case TYPE_OPTIONAL: return lookup.optional_of(substitute(context, type.inner, binding));
-		case TYPE_ARRAY:    return lookup.array_of(substitute(context, type.inner, binding), type.len);
-		case TYPE_VECTOR:   return lookup.vector_of(substitute(context, type.inner, binding), type.len);
 		case TYPE_NAMED:
 			if (!type.args.len) return type;
 			return lookup.instance(type.inner, substitute_all(context, type.args, binding));
+		case TYPE_POINTER:
+		case TYPE_SLICE:
+		case TYPE_OPTIONAL:
+		case TYPE_ARRAY:
+		case TYPE_VECTOR:
 		case TYPE_FUNCTION:
-			return lookup.function(substitute(context, type.inner, binding), substitute_all(context, type.args, binding), type.variadic);
+			break;
 		default:
 			return type;
+	}
+	Type* inner = substitute(context, type.inner, binding);
+	if (!inner) return null;
+	switch (type.kind)
+	{
+		case TYPE_POINTER:  return lookup.pointer_to(inner);
+		case TYPE_SLICE:    return lookup.slice_of(inner);
+		case TYPE_OPTIONAL: return lookup.optional_of(inner);
+		case TYPE_ARRAY:    return lookup.array_of(inner, type.len);
+		case TYPE_VECTOR:   return lookup.vector_of(inner, type.len);
+		default:            return lookup.function(inner, substitute_all(context, type.args, binding), type.variadic);
 	}
 }
 
@@ -268,7 +279,8 @@ fn List{Type*} alias_target_types(AnalyzerContext* context, Type* type)
 	switch (decl.kind)
 	{
 		case TYPEDEF_DECL:
-			if (Type* target = resolve_in_place(context, decl.as(TypedefDecl).base_type.get() ?? null)) out.push(substitute(context, target, binding));
+			Type* base = resolve_in_place(context, decl.as(TypedefDecl).base_type.get() ?? null);
+			if (Type* target = substitute(context, base, binding)) out.push(target);
 		case ALIAS_DECL:
 			Node*? target = decl.as(AliasDecl).target.get();
 			if (catch target) break;
