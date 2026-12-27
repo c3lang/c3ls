@@ -247,7 +247,7 @@ fn void test_issue_3_doc_comments_on_hover_for_alias_and_typedef() @test
 *>
 alias MyFunction = fn void();
 
-<* my typedef *>
+<* my "quoted" typedef *>
 typedef Foo = int;
 
 fn void test() {
@@ -276,13 +276,13 @@ fn void test() {
 	LspPosition td_decl_pos = { .line = 8, .character = 10 };
 	String h_td_decl = hover::hover(&proj, doc_uri, td_decl_pos)!!;
 	assert(h_td_decl.contains("typedef Foo = int"));
-	assert(h_td_decl.contains("my typedef"));
+	assert(h_td_decl.contains("my \"quoted\" typedef"));
 
 	// 4. Hover on typedef usage (line 12, col 6)
 	LspPosition td_use_pos = { .line = 12, .character = 6 };
 	String h_td_use = hover::hover(&proj, doc_uri, td_use_pos)!!;
 	assert(h_td_use.contains("typedef Foo = int"));
-	assert(h_td_use.contains("my typedef"));
+	assert(h_td_use.contains("my \"quoted\" typedef"));
 }
 
 fn void test_goto_definition_struct_member_designated_init()

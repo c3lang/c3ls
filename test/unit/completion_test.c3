@@ -150,7 +150,7 @@ fn void test_import_completion_and_submodules()
 	proj.init(mem);
 	defer proj.free();
 
-	String lib_io = "<*\n Standard I/O module\n*>\nmodule std::io;\nfn void print(String s) {}\n";
+	String lib_io = "<*\n Standard \"I/O\" module\n*>\nmodule std::io;\nfn void print(String s) {}\n";
 	String lib_math = "<*\n Math functions\n*>\nmodule std::math;\nfn double sin(double x) { return 0.0; }\n";
 	String app_code = "module app;\nimport \nimport std:\nimport std::\n";
 
@@ -169,7 +169,7 @@ fn void test_import_completion_and_submodules()
 		if (item.label == "std::io")
 		{
 			found_std_io = true;
-			assert(item.documentation.value.contains("Standard I/O module"));
+			assert(item.documentation.value.contains("Standard \"I/O\" module"));
 		}
 	}
 	assert(found_std_io);
@@ -185,6 +185,7 @@ fn void test_import_completion_and_submodules()
 		if (item.label == "io")
 		{
 			found_io = true;
+			assert(item.documentation.value.contains("Standard \"I/O\" module"));
 			assert(item.insertText == "io");
 		}
 		if (item.label == "math") found_math = true;

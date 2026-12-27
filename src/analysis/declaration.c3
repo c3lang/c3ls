@@ -110,8 +110,7 @@ fn Node*? fn_alias_of(AnalyzerContext* ctx, Node* node) @local
 *>
 fn String docs(Node* node)
 {
-	String doc = cursor::docs(node);
-	return doc.trim().treplace("\"", "");
+	return cursor::docs(node).trim();
 }
 
 <*

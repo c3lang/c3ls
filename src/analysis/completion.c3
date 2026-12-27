@@ -756,7 +756,7 @@ fn void provide_module_paths(Context* ctx, List{CompletionItem}* items)
 		String doc_text = "";
 		if (mod && mod.module_decls.len() > 0)
 		{
-			doc_text = cursor::docs(mod.module_decls.get(0));
+			doc_text = declaration::docs(mod.module_decls.get(0));
 		}
 
 		if (base_path.len == 0)
@@ -772,7 +772,7 @@ fn void provide_module_paths(Context* ctx, List{CompletionItem}* items)
 						.detail = "module",
 						.documentation = {
 							.kind = MARKDOWN,
-							.value = doc_text.len > 0 ? doc_text.trim().treplace("\"", "") : ""
+							.value = doc_text
 						},
 						.insertText = mod_name,
 						.filterText = mod_name,
@@ -807,7 +807,7 @@ fn void provide_module_paths(Context* ctx, List{CompletionItem}* items)
 							.detail = string::tformat("module %s", full_mod_name),
 							.documentation = {
 								.kind = MARKDOWN,
-								.value = doc_text.len > 0 ? doc_text.trim().treplace("\"", "") : ""
+								.value = doc_text
 							},
 							.insertText = segment,
 							.filterText = segment,
