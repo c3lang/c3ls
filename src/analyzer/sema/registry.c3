@@ -115,6 +115,7 @@ fn void register_unqualified(AnalyzerContext* context, SourceFile* sf, Module* m
 
 <*
  Adds `node` of `mod` to the front of its `mod::name` list in `map`, if it has a name.
+ @param [&in] node
 *>
 fn void register_named(AnalyzerContext* context, DeclMap* map, SourceFile* sf, Module* mod, Node* node) @local
 {
@@ -125,7 +126,7 @@ fn void register_named(AnalyzerContext* context, DeclMap* map, SourceFile* sf, M
 
 <*
  Adds `node` of `mod` to the front of the `key` list in `map`.
- @param [&in] context
+ @param [&inout] context
 *>
 fn void index(AnalyzerContext* context, DeclMap* map, SourceFile* sf, Module* mod, Node* node, String key) @local
 {

@@ -89,6 +89,7 @@ fn bool CStruct.is_bitstruct(&self)
 
 <*
  Declares a record holding `member`, and takes its size, which makes clang dump it.
+ @param [&inout] out
 *>
 fn void append_dumped_record(DString* out, String id, String member) @local
 {

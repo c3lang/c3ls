@@ -272,6 +272,7 @@ fn CtValue? CtEvaluator.named(&self, IdentExpr* ident)
 }
 
 <*
+ @param [&in] be
  @return? NOT_FOUND
 *>
 fn CtValue? CtEvaluator.binary(&self, BinaryExpr* be)
@@ -407,6 +408,7 @@ fn CtValue? CtEvaluator.returned_from(&self, NodeArray stmts)
 <*
  What the `$switch` returns: the body of its first case equal to its value, or of the first true case
  when it has no value; an empty case takes the next body, and `$default` any value.
+ @param [&in] sw
  @return? NO_RETURN, NOT_FOUND
 *>
 fn CtValue? CtEvaluator.switched(&self, CtSwitchStmt* sw)

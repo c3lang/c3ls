@@ -236,6 +236,7 @@ fn void wrap_items(SyntaxTagger* tagger, Node* group, sz[] starts, sz after, Tok
  values of an enum constant, for alignment.
  @param [&in] tagger
  @param [&in] node
+ @param [&in] decl
 *>
 fn void tag_alignable(SyntaxTagger* tagger, Node* node, VarDecl* decl) @local
 {

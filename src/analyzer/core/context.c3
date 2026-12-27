@@ -64,6 +64,8 @@ fn void free(AnalyzerContext* ctx)
 
 <*
  What `ctx` holds for `sf`, created empty on first use.
+ @param [&inout] ctx
+ @param [&in] sf
 *>
 fn FileState* file_state(AnalyzerContext* ctx, SourceFile* sf)
 {
@@ -87,7 +89,8 @@ fn String[] features_of(AnalyzerContext* ctx, SourceFile* sf)
 
 <*
  Sets the features enabled for `sf` in `ctx` to a copy of `features`.
- @param [&in] ctx
+ @param [&inout] ctx
+ @param [&in] sf
 *>
 fn void set_features(AnalyzerContext* ctx, SourceFile* sf, String[] features)
 {
@@ -113,6 +116,7 @@ fn void register_borrowed(AnalyzerContext* ctx, SourceFile* sf)
 
 <*
  Phase 1: Parse a buffer and register its top-level declarations and modules into the workspace symbol table.
+ @param [&inout] context
  @return "Whether lexing and parsing reported no error"
 *>
 fn bool parse_and_register(AnalyzerContext* context, String buffer, String path) => @pool()
@@ -149,6 +153,7 @@ fn bool analyze_file(AnalyzerContext* context, String path) => @pool()
 
 <*
  Convenience wrapper combining parsing, registration, and analysis for standalone files and tests.
+ @param [&inout] context
 *>
 fn bool process(AnalyzerContext* context, String buffer, String path) => @pool()
 {

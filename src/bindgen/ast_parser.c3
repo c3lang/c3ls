@@ -154,6 +154,7 @@ fn void CTranslationUnit.collect_tags(&self, ClangNode* node)
 <*
  Looks up the record or enum that `declared` is, or is a typedef of.
  @param [&in] declared
+ @param [&in] decls_by_type
 *>
 fn ClangNode*? CTranslationUnit.find_tag_decl(&self, Type* declared, HashMap{Type*, ClangNode*}* decls_by_type)
 {

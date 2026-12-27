@@ -1411,6 +1411,7 @@ const String[] SWIZZLES @local = { "x", "y", "z", "w", "r", "g", "b", "a", "xy",
 
 <*
  Components of the vector `type`, as many as its length when that is known.
+ @param [&in] vector
 *>
 fn void inject_vector_swizzles(List{CompletionItem}* items, String prefix, Type* vector)
 {
@@ -1502,6 +1503,7 @@ fn void provide_methods_for_type(Context* ctx, List{CompletionItem}* items, Type
 
 <*
  Completion data naming the declaration `node` by where it is: `decl:path:line:column`.
+ @param [&in] ctx
 *>
 fn String decl_data(Context* ctx, Node* node) @local
 {
@@ -1978,6 +1980,7 @@ fn bool detect_attribute_context(Context* ctx, AttributeTargetKind* out_target)
 <*
  What the attribute being typed at the completion point belongs to, by the node holding it; NONE where
  an expression goes, as a macro call: `bool r = !@ok(v)`, `switch (@f(x))`, `int x @align(@f() ? 8 : 4)`.
+ @param [&in] ctx
 *>
 fn AttributeTargetKind attribute_target(Context* ctx) @local
 {

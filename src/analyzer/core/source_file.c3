@@ -62,6 +62,8 @@ fn bool decl_in_file(ModuleDecl** decl, any sf) @local => anycast(sf, SourceFile
 
 <*
  Frees the entries of the `name` list of `map` declared in `sf`, and `name` once it has none left.
+ @param [&inout] map
+ @param [&in] sf
 *>
 fn void drop_entries_of(Allocator allocator, DeclMap* map, String name, SourceFile* sf) @local
 {
@@ -119,6 +121,8 @@ fn void unregister_source_file(AnalyzerContext* context, SourceFile* sf)
 
 <*
  Removes `sf` from `context`, and frees it unless another context owns it.
+ @param [&inout] context
+ @param [&inout] sf
 *>
 fn void free(AnalyzerContext* context, SourceFile* sf)
 {

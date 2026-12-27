@@ -18,6 +18,7 @@ fn NodeArray declared_interfaces(Node* decl) @local
 
 <*
  Declaration of the type `type_expr`, written in `sf`, names, aliases followed.
+ @param [&in] type_expr
 *>
 fn Node*? type_named_by(AnalyzerContext* context, SourceFile* sf, Node* type_expr) @local
 {
@@ -247,6 +248,7 @@ fn HierarchyItem[]? subtypes(LspProject* project, HierarchyItem item)
 <*
  Stubs for the methods of the interfaces `type` lists, and of their parents, that it lacks,
  each marked unimplemented; empty when it lacks none.
+ @param [&in] type
 *>
 fn String? missing_method_stubs(AnalyzerContext* context, Node* type)
 {

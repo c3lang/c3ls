@@ -60,6 +60,7 @@ macro @resolving(Node* decl; @body) @local
 
 <*
  Whether `loc` is in the initializer of `vd`, where the variable is not yet visible: c3c reports it circular.
+ @param [&in] vd
 *>
 fn bool in_own_initializer(VarDecl* vd, Location loc)
 {
@@ -209,6 +210,7 @@ fn Type* foreach_binding_type(AnalyzerContext* context, SourceFile* sf, ForeachS
 <*
  Type of the trailing body parameter `binding` of `body`: that of the macro's own `@body` parameter, else of what
  the macro passes in its place to `@body(...)`, with the generic arguments of the call bound.
+ @param [&in] body
 *>
 fn Type* body_binding_type(AnalyzerContext* context, SourceFile* sf, MacroBodyExpr* body, Node* binding) @local
 {
@@ -594,6 +596,7 @@ fn AliasDecl*? module_alias_at(SourceFile* sf, Location loc, String name)
 
 <*
  Name of the module `ad` stands for.
+ @param [&in] ad
 *>
 fn String module_alias_target(AliasDecl* ad) => ad.target.get()!!.as(PathExpr).path.text.strip_suffix("::");
 
@@ -813,6 +816,7 @@ fn bool is_weak_alias(Node* decl) @local => decl.kind == ALIAS_DECL && decl.as(A
 
 <*
  Type the `@weak` type alias `decl` names, through other `@weak` aliases only.
+ @param [&in] decl
 *>
 fn Type* through_weak_aliases(AnalyzerContext* context, Node* decl) @local
 {
@@ -854,6 +858,7 @@ fn Node*? find_unqualified(AnalyzerContext* context, SourceFile* sf, Location lo
 
 <*
  Declaration of the module or module alias `path` names in `path::name` at `loc`.
+ @param [&in] context
 *>
 fn Node*? path_decl(AnalyzerContext* context, SourceFile* sf, Location loc, String path, String name) @local
 {
@@ -1454,6 +1459,7 @@ fn Type* type_of(AnalyzerContext* context, SourceFile* sf, Node* expr, Location 
 
 <*
  The type named `name` at `loc` of `sf`, as `String` for a string literal; without a declaration when none is visible.
+ @param [&in] context
 *>
 fn Type* named_type(AnalyzerContext* context, SourceFile* sf, Location loc, String name)
 {
@@ -1771,6 +1777,7 @@ fn bool names_param(Node* expr, String name) @local
  type c3c gives the argument where the body expands it, as `$Type` in
  `*val = #init` for a `$Type* val`, with the macro's `$` type parameters
  bound to the call's arguments.
+ @param [&in] param
 *>
 fn Type* param_type(AnalyzerContext* context, SourceFile* sf, CallTarget target, CallExpr* call, VarDecl* param) @local
 {
@@ -2488,6 +2495,7 @@ fn Type* member_type(AnalyzerContext* context, SourceFile* sf, Type* receiver, S
 
 <*
  Return type of `method`, a member of `owner`, with the generic arguments of `owner` bound.
+ @param [&in] owner
 *>
 fn Type* method_return_type(AnalyzerContext* context, Node* method, Type* owner)
 {
@@ -3164,6 +3172,7 @@ fn String? member_owner(AnalyzerContext* context, Node* decl)
 
 <*
  Every declaration the symbol at `loc` stands for: a member of each type its receiver can be, otherwise one.
+ @param [&in] context
 *>
 fn List{Node*}? declarations_at(AnalyzerContext* context, SourceFile* sf, Location loc)
 {

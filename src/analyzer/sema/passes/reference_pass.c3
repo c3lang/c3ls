@@ -22,6 +22,7 @@ struct ReferenceCheck
  lists of `@feat` and `$feat`. Once the stdlib declares features with
  `$featdef`, also note c3c's deprecation of feature names that are neither
  built in, set for the build nor declared.
+ @param [&inout] ctx
 *>
 fn void run_reference_pass(SemaContext* ctx) => @pool()
 {

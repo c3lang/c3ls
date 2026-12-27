@@ -22,6 +22,7 @@ fn String module_of(AnalyzerContext* context, Node* decl)
 
 <*
  `module::name` of the declaration `decl`.
+ @param [&in] decl
 *>
 fn String qualified_name(AnalyzerContext* context, Node* decl)
 {
@@ -123,6 +124,7 @@ fn Type* generic_param_at(AnalyzerContext* context, SourceFile* sf, Location loc
 <*
  The type `decl` declares, named at `loc` of `sf`. A generic type named without arguments where its own
  parameters are in scope, as `Box` inside `module box <Type>`, is its instance on those parameters.
+ @param [&in] decl
 *>
 fn Type* type_of_decl(AnalyzerContext* context, Node* decl, SourceFile* sf = null, Location loc = { -1, -1 })
 {
