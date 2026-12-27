@@ -188,22 +188,12 @@ fn void completion_bitstruct_flag_designators() @test
 <* Completion labels at the `|` marker of `marked`. *>
 fn List{String} labels_at(String marked)
 {
-	sz cut = marked.index_of_char('|')!!;
-	String src = string::tformat("%s%s", marked[:cut], marked[cut + 1..]);
+	MarkedSource source = marked_source_fixture::parse(marked);
 	LspProject proj;
 	proj.init(mem);
 	defer proj.free();
-	proj.workspace.process_file("/virtual/marked.c3", src);
-	sz line;
-	sz line_start;
-	foreach (j, c : src[:cut])
-	{
-		if (c != '\n') continue;
-		line++;
-		line_start = j + 1;
-	}
-	LspPosition pos = { line, cut - line_start };
-	CompletionItem[] items = completion::resolve(&proj, uri::from_file_path(tmem, "/virtual/marked.c3"), pos)!!;
+	proj.workspace.process_file("/virtual/marked.c3", source.text);
+	CompletionItem[] items = completion::resolve(&proj, uri::from_file_path(tmem, "/virtual/marked.c3"), source.at)!!;
 	List{String} labels;
 	labels.tinit();
 	foreach (item : items) labels.push(item.label.tcopy());

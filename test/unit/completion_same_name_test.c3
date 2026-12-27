@@ -47,7 +47,7 @@ fn void equal_rank_same_names_cut_by_module()
 	test::eq(kept, "gfx::pz();");
 }
 
-fn void function_alias_is_one_symbol_with_module_path()
+fn void function_alias_inserted_with_module_path()
 {
 	LspProject proj;
 	proj.init(mem);
@@ -63,7 +63,7 @@ fn void function_alias_is_one_symbol_with_module_path()
 		count++;
 		assert(item.insertText.starts_with("lib::dt"), "inserted as %s", item.insertText);
 	}
-	test::eq(count, 1);
+	test::eq(count, 2);
 }
 
 <*
@@ -83,8 +83,8 @@ macro String[] foo_inserts(String imports, String typed, sz line, sz character)
 	foreach (item : completion::resolve(&proj, u, { .line = line, .character = character })!!)
 	{
 		if (item.label != "Foo") continue;
-		if (item.data == "symbol:ma:Foo") out[0] = item.insertText.tcopy();
-		if (item.data == "symbol:mb:Foo") out[1] = item.insertText.tcopy();
+		if (item.data == "decl:/virtual/ma.c3:1:7") out[0] = item.insertText.tcopy();
+		if (item.data == "decl:/virtual/mb.c3:1:7") out[1] = item.insertText.tcopy();
 	}
 	return alloc::clone_slice(tmem, out[..]);
 }
@@ -126,23 +126,69 @@ macro String[] inserts_by_module(String lib_src, String app_src, String label)
 fn void own_module_type_written_bare()
 {
 	test::eq(inserts_by_module("module ma;\nstruct Foo { int x; }\n", "module app;\nimport ma;\nstruct Foo { int z; }\nfn Fo\n", "Foo"),
-		(String[]){ "symbol:app:Foo=Foo", "symbol:ma:Foo=ma::Foo" });
+		(String[]){ "decl:/virtual/app.c3:2:7=Foo", "decl:/virtual/lib.c3:1:7=ma::Foo" });
 }
 
 fn void generic_module_type_yields_to_plain_one()
 {
 	test::eq(inserts_by_module("module ga <Type>;\nstruct Rng { Type x; }\nmodule ma;\nstruct Rng { int x; }\n", "module app;\nimport ma, ga;\n\nfn Rn\n", "Rng"),
-		(String[]){ "symbol:ga:Rng=ga::Rng", "symbol:ma:Rng=Rng" });
+		(String[]){ "decl:/virtual/lib.c3:1:7=ga::Rng", "decl:/virtual/lib.c3:3:7=Rng" });
 }
 
 fn void std_core_type_yields_to_imported_one()
 {
 	test::eq(inserts_by_module("module std::core::kinds;\nenum TypeKind { CORE }\nmodule ma;\nenum TypeKind { MINE }\n", "module app;\nimport ma;\n\nfn TypeKi\n", "TypeKind"),
-		(String[]){ "symbol:ma:TypeKind=TypeKind", "symbol:std::core::kinds:TypeKind=kinds::TypeKind" });
+		(String[]){ "decl:/virtual/lib.c3:1:5=kinds::TypeKind", "decl:/virtual/lib.c3:3:5=TypeKind" });
 }
 
 fn void type_not_compiled_for_target_does_not_make_name_ambiguous()
 {
 	test::eq(inserts_by_module("module ma;\nstruct Pool { int x; }\nmodule mb;\nstruct Pool @feat(NOT_A_FEATURE) { int y; }\n", "module app;\nimport ma, mb;\n\nfn Poo\n", "Pool"),
-		(String[]){ "symbol:ma:Pool=Pool", "symbol:mb:Pool=mb::Pool" });
+		(String[]){ "decl:/virtual/lib.c3:1:7=Pool", "decl:/virtual/lib.c3:3:7=mb::Pool" });
+}
+
+const String PER_TARGET = `
+module foo;
+fn void thing_a(int a) @feat(WIN32) {}
+fn void thing_a(int a) @feat(!WIN32) {}
+fn void thing_b(int a) @feat(WIN32) {}
+macro void thing_b(x) @feat(!WIN32) {}
+fn void target() {}
+fn void thing_c() @feat(WIN32) {}
+alias thing_c @feat(!WIN32) = target;
+struct Thing_d @feat(WIN32) { int x; }
+struct Thing_d @feat(!WIN32) { long x; }
+alias Thing_e @feat(WIN32) = int;
+struct Thing_e @feat(!WIN32) { int x; }
+const int THING_F @feat(WIN32) = 1;
+const int THING_F @feat(!WIN32) = 2;
+int thing_g @feat(WIN32);
+long thing_g @feat(!WIN32);
+module foo @feat(WIN32);
+faultdef THING_H;
+module foo @feat(!WIN32);
+faultdef THING_H;
+`;
+
+fn void declarations_for_every_target_listed()
+{
+	foreach (label : (String[]){ "thing_a", "thing_b", "thing_c", "Thing_d", "Thing_e", "THING_F", "thing_g", "THING_H" })
+	{
+		foreach (typed : (String[]){ "foo::", "" })
+		{
+			String[] inserts = inserts_by_module(PER_TARGET, string::tformat("module app;\nimport foo;\nfn void main() {\n\t%s%s\n}\n", typed, label), label);
+			test::eq(inserts.len, 2);
+			assert(inserts[0] != inserts[1], "%s listed twice", inserts[0]);
+		}
+	}
+}
+
+fn void type_declared_for_every_target_written_bare()
+{
+	foreach (label : (String[]){ "Thing_d", "Thing_e" })
+	{
+		String[] inserts = inserts_by_module(PER_TARGET, string::tformat("module app;\nimport foo;\n\nfn %s\n", label), label);
+		test::eq(inserts.len, 2);
+		foreach (insert : inserts) assert(insert.ends_with(string::tformat("=%s", label)), "%s", insert);
+	}
 }

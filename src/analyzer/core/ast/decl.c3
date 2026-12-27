@@ -199,6 +199,7 @@ struct InterfaceDecl
 struct AttrdefDecl
 {
 	inline DeclHeader header;
+	NullableNode contract;
 	NodeArray params;
 	NodeArray defined_attributes;
 }

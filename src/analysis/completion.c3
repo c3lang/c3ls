@@ -291,8 +291,7 @@ fn void add_symbol_completion(
 	Node* node,
 	String base_identifier,
 	String prefix = "",
-	String qualifier = "",
-	bool member_of_type = false
+	String qualifier = ""
 )
 {
 	if (!node) return;
@@ -346,7 +345,7 @@ fn void add_symbol_completion(
 		.insertTextFormat = format,
 		.filterText = filter_text,
 		.sortText = string::tformat("%s%s_%s", rank_prefix(ctx, symbol_name, node_type), query::is_module_visible_at(ctx.ws.ctx, ctx.sf, ctx.loc, base_identifier) ? "" : "z", symbol_name),
-		.data = member_of_type ? decl_data(ctx, node) : base_identifier.len ? string::tformat("symbol:%s:%s", base_identifier, symbol_name) : string::tformat("symbol:%s", symbol_name),
+		.data = decl_data(ctx, node),
 		.textEdit = text_edit
 	}
 	);
@@ -559,6 +558,7 @@ fn void provide_builtin_types(Context* ctx, List{CompletionItem}* items)
 
 	if (fuzzy_match("String", ctx.prefix))
 	{
+		DeclInfo*? declared = ctx.ws.ctx.registry.types.get("std::core::string::String");
 		items.push(
 		{
 			.label = "String",
@@ -567,7 +567,7 @@ fn void provide_builtin_types(Context* ctx, List{CompletionItem}* items)
 			.insertText = "String",
 			.filterText = "String",
 			.sortText = string::tformat("%s_String", sort_prefix),
-			.data = "property"
+			.data = decl_data(ctx, declared.node) ?? ""
 		}
 		);
 	}
@@ -718,7 +718,7 @@ fn void provide_attrmacros(Context* ctx, List{CompletionItem}* items)
 					.insertText = ins,
 					.filterText = bare,
 					.sortText = string::tformat("%s_%s", sort_prefix, aname),
-					.data = string::tformat("symbol:%s:%s", attr_info.mod, aname)
+					.data = decl_data(ctx, attr_info.node)
 				}
 				);
 			}
@@ -1038,7 +1038,6 @@ struct GlobalMatch @local
  @param [&inout] matches
  @param qualifier_mod : "Module the inserted name is qualified with; empty for none"
  @param is_type : "Whether `node` declares a type, whose qualifier `add_best_matches` decides"
- @require mod.len > 0 : "The tie-break in `ranked_match_before` assumes `data` has a module"
 *>
 fn void add_global_match(Context* ctx, List{GlobalMatch}* matches, String name, Node* node, String mod, String qualifier_mod = "", bool is_type = false) @local
 {
@@ -1054,7 +1053,7 @@ fn void add_global_match(Context* ctx, List{GlobalMatch}* matches, String name, 
 }
 
 <*
- Same order as `ranked_before` on the items the matches become.
+ Same order as `ranked_before` on the items the matches become; same-named ones by module.
  @param [&in] first
  @param [&in] second
 *>
@@ -1065,28 +1064,17 @@ fn int ranked_match_before(GlobalMatch* first, GlobalMatch* second) @local
 	if (first.hidden != second.hidden) return first.hidden ? 1 : -1;
 	order = first.name.compare_to(second.name);
 	if (order) return order;
-	// Same order as comparing their `data` strings, e.g. "symbol:std::io:printn": module, `:`, name.
-	sz first_len = first.mod.len + 1 + first.name.len;
-	sz second_len = second.mod.len + 1 + second.name.len;
-	for (sz idx = 0; idx < first_len && idx < second_len; idx++)
-	{
-		char ca = idx < first.mod.len ? first.mod[idx] : idx == first.mod.len ? ':' : first.name[idx - first.mod.len - 1];
-		char cb = idx < second.mod.len ? second.mod[idx] : idx == second.mod.len ? ':' : second.name[idx - second.mod.len - 1];
-		if (ca != cb) return ca < cb ? -1 : 1;
-	}
-	return first_len < second_len ? -1 : (int)(first_len > second_len);
+	return first.mod.compare_to(second.mod);
 }
 
 <*
  Global matches of one completion request. `offered` holds the names already
- offered, e.g. locals, which hide globals of that name; `seen` the keys
- matched, by module and name, since `a::init` and `b::init` are different items.
+ offered, e.g. locals, which hide globals of that name.
 *>
 struct GlobalMatches @local
 {
 	List{GlobalMatch} list;
 	HashSet{String} offered;
-	HashSet{String} seen;
 }
 
 fn void GlobalMatches.init(&self, List{CompletionItem}* items)
@@ -1094,18 +1082,16 @@ fn void GlobalMatches.init(&self, List{CompletionItem}* items)
 	self.list.tinit();
 	self.offered.tinit();
 	foreach (item : *items) self.offered.add(item.label);
-	self.seen.tinit();
 }
 
 <*
- Adds `node`, declared in `mod` and checked for access as declared in
- `access_mod`, when its `name` matches what is typed, isn't offered yet, can be
- used at the cursor and its `#key` isn't seen yet; `#key` is evaluated only then.
+ Adds `node`, declared in `mod`, when its `name` matches what is typed, isn't
+ offered yet and can be used at the cursor.
 *>
-macro void GlobalMatches.@add(&self, Context* ctx, String name, Node* node, String access_mod, #key, String mod, String qualifier_mod = "", bool is_type = false)
+fn void GlobalMatches.add(&self, Context* ctx, String name, Node* node, String mod, String qualifier_mod = "", bool is_type = false)
 {
 	if (!name.len || !fuzzy_match(name, ctx.prefix) || self.offered.contains(name)) return;
-	if (!query::is_symbol_accessible_at(ctx.ws.ctx, ctx.sf, ctx.loc, node, access_mod) || !self.seen.add(#key)) return;
+	if (!query::is_symbol_accessible_at(ctx.ws.ctx, ctx.sf, ctx.loc, node, mod)) return;
 	add_global_match(ctx, &self.list, name, node, mod, qualifier_mod, is_type);
 }
 
@@ -1123,7 +1109,7 @@ macro void GlobalMatches.@add_callables(&self, Context* ctx, map, NodeKind kind,
 			if (!info.node || info.node.kind != kind) continue;
 			$Decl* decl = info.node.as($Decl);
 			if (@ok(decl.associated_type.get())) continue;
-			self.@add(ctx, decl.name.text(), info.node, info.mod, qname, info.mod, info.mod);
+			self.add(ctx, decl.name.text(), info.node, info.mod, info.mod);
 		}
 	};
 }
@@ -1144,7 +1130,7 @@ fn void GlobalMatches.add_types(&self, Context* ctx, bool types_only)
 			// The registry keeps every alias with the types.
 			AliasDeclKind alias_kind = node.kind == ALIAS_DECL ? node.as(AliasDecl).alias_kind : TYPE_ALIAS;
 			if (types_only && alias_kind != TYPE_ALIAS) continue;
-			self.@add(ctx, cursor::spelling(node, tmem), node, ty_info.mod, qname, ty_info.mod, alias_kind == IDENT_ALIAS ? ty_info.mod : "", alias_kind == TYPE_ALIAS);
+			self.add(ctx, cursor::spelling(node, tmem), node, ty_info.mod, alias_kind == IDENT_ALIAS ? ty_info.mod : "", alias_kind == TYPE_ALIAS);
 		}
 	};
 }
@@ -1188,7 +1174,6 @@ fn void provide_global(Context* ctx, List{CompletionItem}* items)
 							break;
 					}
 					String stmt_mod = query::get_module_name_at_location(sf, stmt.range.start);
-					String mod_ident = stmt_mod.len > 0 ? stmt_mod : "global";
 
 					if (stmt.kind == FAULTDEF_DECL)
 					{
@@ -1197,21 +1182,21 @@ fn void provide_global(Context* ctx, List{CompletionItem}* items)
 						{
 							if (!fault_node || fault_node.kind != FAULT_DECL) continue;
 							String fname = fault_node.as(FaultDecl).name.text();
-							matches.@add(ctx, fname, fault_node, stmt_mod, string::tformat("%s::%s", mod_ident, fname), mod_ident, stmt_mod);
+							matches.add(ctx, fname, fault_node, stmt_mod, stmt_mod);
 						}
 						continue;
 					}
 					if (stmt.kind == FAULT_DECL)
 					{
 						String fname = stmt.as(FaultDecl).name.text();
-						matches.@add(ctx, fname, stmt, stmt_mod, string::tformat("%s::%s", mod_ident, fname), mod_ident, stmt_mod);
+						matches.add(ctx, fname, stmt, stmt_mod, stmt_mod);
 						continue;
 					}
 
 					String sname = cursor::spelling(stmt, tmem);
 					bool needs_path = stmt.kind == VAR_DECL;
 					if (needs_path && sf == ctx.sf && query::in_own_initializer(stmt.as(VarDecl), ctx.loc)) continue;
-					matches.@add(ctx, sname, stmt, stmt_mod, needs_path ? string::tformat("%s::%s", mod_ident, sname) : sname, mod_ident, needs_path ? stmt_mod : "");
+					matches.add(ctx, sname, stmt, stmt_mod, needs_path ? stmt_mod : "");
 				}
 			}
 		}
@@ -1268,7 +1253,7 @@ fn void add_best_matches(Context* ctx, List{CompletionItem}* items, GlobalMatch[
 			picked.set(match.name, match);
 			ambiguous.remove(match.name);
 		}
-		else if (!preferred_over(ctx, current, match))
+		else if (current.mod != match.mod && !preferred_over(ctx, current, match))
 		{
 			ambiguous.add(match.name);
 		}
@@ -1276,7 +1261,8 @@ fn void add_best_matches(Context* ctx, List{CompletionItem}* items, GlobalMatch[
 	foreach (&match : matches)
 	{
 		if (!match.is_type) continue;
-		if ((picked.get(match.name) ?? null) != match || ambiguous.contains(match.name)) match.qualifier_mod = match.mod;
+		GlobalMatch* current = picked.get(match.name) ?? null;
+		if (!current || current.mod != match.mod || ambiguous.contains(match.name)) match.qualifier_mod = match.mod;
 	}
 	// Only the best `MAX_ITEMS` can survive the cap in `resolve`; built in rank order, they match what sorting all would give.
 	if (matches.len > MAX_ITEMS)
@@ -1508,7 +1494,7 @@ fn void provide_methods_for_type(Context* ctx, List{CompletionItem}* items, Type
 				&& query::if_conditions_hold(actx, method, source)
 				&& seen_methods.add(name))
 			{
-				add_symbol_completion(ctx, items, name, method, owner, ctx.prefix, member_of_type: true);
+				add_symbol_completion(ctx, items, name, method, owner, ctx.prefix);
 			}
 		}
 	}
@@ -1580,7 +1566,7 @@ fn void provide_value_properties(Context* ctx, List{CompletionItem}* items, Type
 	}
 }
 
-fn void provide_enum_associated_params(List{CompletionItem}* items, Node* enum_node, String type_name, String prefix)
+fn void provide_enum_associated_params(Context* ctx, List{CompletionItem}* items, Node* enum_node, String type_name, String prefix)
 {
 	if (!enum_node || enum_node.kind != ENUM_DECL) return;
 	EnumDecl* enum_decl = enum_node.as(EnumDecl);
@@ -1601,7 +1587,7 @@ fn void provide_enum_associated_params(List{CompletionItem}* items, Node* enum_n
 				.insertText = pname,
 				.filterText = pname,
 				.sortText = string::tformat("0001_%s", pname),
-				.data = string::tformat("enum_assoc:%s:%s", type_name, pname)
+				.data = decl_data(ctx, param)
 			}
 			);
 		}
@@ -1803,12 +1789,12 @@ fn void provide_members(Context* ctx, List{CompletionItem}* items, Type* type) @
 		if (base_expr && base_expr.kind == TYPE_EXPR)
 		{
 			provide_enum_variants(ctx, items, type_node, type_label, ctx.prefix);
-			if (takes_member_ref(ctx)) provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
+			if (takes_member_ref(ctx)) provide_enum_associated_params(ctx, items, type_node, type_label, ctx.prefix);
 		}
 		else
 		{
 			provide_value_properties(ctx, items, type);
-			provide_enum_associated_params(items, type_node, type_label, ctx.prefix);
+			provide_enum_associated_params(ctx, items, type_node, type_label, ctx.prefix);
 		}
 		provide_methods_for_type(ctx, items, type, &seen_methods);
 		return;
@@ -2295,97 +2281,26 @@ fn void resolve_item(LspProject* project, CompletionItem* item)
 			Location at = { payload[line_at + 1:column_at - line_at - 1].to_int() ?? -1, payload[column_at + 1..].to_int() ?? -1 };
 			if (try decl_sf = project.workspace.get_source_file_by_path(payload[:line_at]) && try node = query::node_at(decl_sf, at))
 			{
-				if (cursor::decl_name(node).range.start ?? (Location){ -1, -1 } == at) target_node = node;
-			}
-		}
-		else if (item.data.starts_with("symbol:"))
-		{
-			String payload = item.data.strip_prefix("symbol:");
-			String base = "";
-			String sym = payload;
-			if (try colon_idx = payload.index_of_char(':'))
-			{
-				base = payload[:colon_idx];
-				sym = payload[colon_idx + 1..];
-			}
-
-			if (base.len > 0)
-			{
-				AnalyzerContext* actx = project.workspace.ctx;
-				if (try mod = analysis::find_module_by_identifier(&project.workspace, "", base))
+				// In `int *x`, the node at the name is the type.
+				foreach_r (ancestor : query::ancestors_of(decl_sf, node))
 				{
-					String qname = string::tformat("%s::%s", mod.name, sym);
-					if (try fn_info = actx.registry.functions.get(qname))
+					if (try name = cursor::decl_name(ancestor) && name.range.start == at)
 					{
-						target_node = fn_info.node;
-					}
-					else if (try mac_info = actx.registry.macros.get(qname))
-					{
-						target_node = mac_info.node;
-					}
-					else if (try ty_info = actx.registry.types.get(qname))
-					{
-						target_node = ty_info.node;
-					}
-					if (catch target_node)
-					{
-						foreach (mod_node : mod.nodes)
-						{
-							if (!mod_node || mod_node.kind == ERROR) continue;
-							if (mod_node.kind == FAULTDEF_DECL)
-							{
-								FaultdefDecl* fd = mod_node.as(FaultdefDecl);
-								foreach (fault_node : fd.faults)
-								{
-									if (!fault_node || fault_node.kind != FAULT_DECL) continue;
-									FaultDecl* fdecl = fault_node.as(FaultDecl);
-									if (fdecl.name.is(sym))
-									{
-										target_node = fault_node;
-										break;
-									}
-								}
-								if (@ok(target_node)) break;
-							}
-							String sname = cursor::spelling(mod_node, tmem);
-							if (sname == sym || sname.strip_prefix("@") == sym.strip_prefix("@"))
-							{
-								target_node = mod_node;
-								break;
-							}
-						}
+						target_node = ancestor;
+						break;
 					}
 				}
-
-
 			}
 		}
-	}
-
-	if (item.kind == MODULE)
-	{
-		DString md_buf;
-		md_buf.tinit();
-		md_buf.appendf("```c3\nmodule %s\n```", item.label);
-		item.documentation = {
-			.kind = MARKDOWN,
-			.value = md_buf.str_view()
-		};
-		return;
 	}
 
 	if (item.documentation.value.len > 0) return;
-
-	String sym_name = item.label;
-
-	if (catch target_node) target_node = project.workspace.find_symbol_by_name(sym_name);
-	if (!@ok(target_node) && sym_name.starts_with("@")) target_node = project.workspace.find_symbol_by_name(sym_name.strip_prefix("@"));
 
 	if (catch target_node) return;
 
 	DString md_buf;
 	md_buf.tinit();
-	md_buf.append(declaration::header(project.workspace.ctx, target_node, sym_name));
+	md_buf.append(declaration::header(project.workspace.ctx, target_node, item.label));
 	String doc_comment = declaration::docs(target_node);
 	if (doc_comment.len > 0) md_buf.appendf("\n\n%s", doc_comment);
 
@@ -2447,7 +2362,7 @@ fn CompletionItem[]? resolve(LspProject* project, Uri uri, LspPosition pos, Comp
 
 <*
  Client order: by `sortText`, the label when it has none, then by label;
- same-named symbols of different modules by `data`, which holds the module.
+ same-named symbols by `data`, which holds where each is declared.
  @param [&in] first
  @param [&in] second
 *>

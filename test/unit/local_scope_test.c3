@@ -1,32 +1,19 @@
 module lsp::local_scope_test @test;
 import lsp, uri, std::collections::list;
 
-macro sz[2] at(String marked) @local
-{
-	sz cut = marked.index_of_char('|')!!;
-	String before = marked[:cut];
-	return { before.count("\n"), before.len - (before.rindex_of_char('\n') ?? -1) - 1 };
-}
-
-macro String unmarked(String marked) @local
-{
-	sz cut = marked.index_of_char('|')!!;
-	return string::tformat("%s%s", marked[:cut], marked[cut + 1..]);
-}
-
 <*
  Lines the definition of the name at `|` is on, or empty.
 *>
 macro String definition_lines(String marked)
 {
+	MarkedSource source = marked_source_fixture::parse(marked);
 	LspProject proj;
 	proj.init(mem);
 	defer proj.free();
-	proj.workspace.process_file("/virtual/scope.c3", unmarked(marked));
-	sz[2] pos = at(marked);
+	proj.workspace.process_file("/virtual/scope.c3", source.text);
 	DString out;
 	out.tinit();
-	foreach (loc : definition::goto_definition(&proj, uri::from_file_path(tmem, "/virtual/scope.c3"), { pos[0], pos[1] }) ?? (LspLocation[]){})
+	foreach (loc : definition::goto_definition(&proj, uri::from_file_path(tmem, "/virtual/scope.c3"), source.at) ?? (LspLocation[]){})
 	{
 		out.appendf("%d ", loc.range.start.line);
 	}
@@ -38,14 +25,14 @@ macro String definition_lines(String marked)
 *>
 macro String locals_at(String marked)
 {
+	MarkedSource source = marked_source_fixture::parse(marked);
 	LspProject proj;
 	proj.init(mem);
 	defer proj.free();
-	proj.workspace.process_file("/virtual/scope.c3", unmarked(marked));
-	sz[2] pos = at(marked);
+	proj.workspace.process_file("/virtual/scope.c3", source.text);
 	DString out;
 	out.tinit();
-	foreach (item : completion::resolve(&proj, uri::from_file_path(tmem, "/virtual/scope.c3"), { pos[0], pos[1] }, { .triggerKind = INVOKED })!!)
+	foreach (item : completion::resolve(&proj, uri::from_file_path(tmem, "/virtual/scope.c3"), source.at, { .triggerKind = INVOKED })!!)
 	{
 		if (item.kind == VARIABLE) out.appendf("%s:%s ", item.label, item.detail);
 	}
