@@ -101,6 +101,7 @@ fn void set_features(AnalyzerContext* ctx, SourceFile* sf, String[] features)
 
 <*
  Adds `sf`, which another context parsed and owns, to `ctx`. Freeing it from `ctx` only removes it.
+ @param [&inout] ctx
  @param [&in] sf
 *>
 fn void register_borrowed(AnalyzerContext* ctx, SourceFile* sf)
