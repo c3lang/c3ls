@@ -1312,6 +1312,7 @@ fn Node*? find_symbol_in_context(AnalyzerContext* context, SourceFile* sf, Strin
 
 <*
  Whether `decl` declares a type, which other modules name without their module.
+ @param [&in] decl
 *>
 fn bool is_type_decl(Node* decl)
 {
@@ -1522,6 +1523,7 @@ fn List{Node*} ancestors_of(SourceFile* sf, Node* target)
 
 <*
  Label declared by the statement `stmt`, or null.
+ @param [&in] stmt
 *>
 fn Ident*? label_of(Node* stmt)
 {
@@ -1539,6 +1541,7 @@ fn Ident*? label_of(Node* stmt)
 
 <*
  Label the break, continue or nextcase `stmt` jumps to, or null.
+ @param [&in] stmt
 *>
 fn Ident*? jump_label(Node* stmt)
 {
@@ -1678,6 +1681,7 @@ fn void CallTarget.follow_aliases(&self, AnalyzerContext* context)
 
 <*
  Parameters of the callable `decl`, or none.
+ @param [&in] decl
 *>
 fn NodeArray callable_params(AnalyzerContext* context, SourceFile* sf, Node* decl)
 {
@@ -2883,6 +2887,7 @@ fn Type* promoted(AnalyzerContext* context, Type* type) @local
  Type of the binary expression `be`, by c3c's rules: comparisons and logical
  operators are bool, assignments and `?:` have the left type, `??` the left
  type, optional only when its right side is.
+ @param [&in] be
 *>
 fn Type* binary_type(AnalyzerContext* context, SourceFile* sf, BinaryExpr* be, Location loc) @local
 {
@@ -3081,6 +3086,7 @@ fn int starts_at_or_before(Node* stmt, Node* unused, Location* loc) @local => !s
 
 <*
  Parameter `name` of the callable `decl`, or null.
+ @param [&in] decl
 *>
 fn Node*? find_param(AnalyzerContext* context, SourceFile* sf, Node* decl, String name) @local
 {

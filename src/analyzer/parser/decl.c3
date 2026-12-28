@@ -1681,6 +1681,7 @@ fn void check_extension_contract(ParseContext* ctx, Node* node, ContractDecl* co
 <*
  Moves past the `>` closing a broken generic list, when one comes before what the declaration continues
  with: its body, `=` or `;`.
+ @param [&inout] ctx
 *>
 fn void skip_past_list_close(ParseContext* ctx) @local
 {
@@ -1704,6 +1705,7 @@ fn void skip_past_list_close(ParseContext* ctx) @local
 
 <*
  Methods, faults, module aliases and `$expand` take no generic parameters, as in c3c's `decl_inherits_module_generic`.
+ @param [&in] decl
 *>
 fn bool can_be_generic(DeclHeader* decl) @local
 {

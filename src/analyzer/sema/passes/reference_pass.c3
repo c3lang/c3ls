@@ -179,6 +179,7 @@ fn void check_featdef(AnalyzerContext* context, FeatdefDecl* fd) @local
 <*
  Whether `expr` only combines declared features with `!`, `&`, `|` and
  parentheses; reports the first part that does not.
+ @param [&in] expr
 *>
 fn bool check_derivation(AnalyzerContext* context, Node* expr) @local
 {

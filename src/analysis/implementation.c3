@@ -3,6 +3,7 @@ import analyzer, lsp, uri, std::collections::list;
 
 <*
  Interfaces `decl` declares it implements or, for an interface, extends.
+ @param [&in] decl
 *>
 fn NodeArray declared_interfaces(Node* decl) @local
 {

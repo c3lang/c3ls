@@ -4,6 +4,7 @@ import analyzer, lsp, std::collections::list;
 <*
  Signature of `node` for hover, completion and signature help.
  Declarations render as written; other nodes, such as attribute uses, as `name` with what is known of them.
+ @param [&in] node
 *>
 fn String signature(AnalyzerContext* ctx, Node* node, String name, bool single_line = false)
 {
@@ -79,6 +80,7 @@ fn String shared_tail(AnalyzerContext* ctx, VarDecl* variable) @local
 <*
  Markdown block with the signature of `node`, its generic parameters bound by
  `binding`, followed by its module when it is not local.
+ @param [&in] node
 *>
 fn String header(AnalyzerContext* ctx, Node* node, String name, GenericBinding binding = {})
 {
@@ -133,6 +135,7 @@ fn Ident*? owner_enum_name(AnalyzerContext* ctx, Node* node) @local
 
 <*
  Module declaring `node`, or empty for locals, parameters and nodes without a source file.
+ @param [&in] node
 *>
 fn String module_name(AnalyzerContext* ctx, Node* node) @local
 {

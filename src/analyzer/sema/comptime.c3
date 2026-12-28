@@ -949,6 +949,7 @@ fn void add_target_properties(TypeTarget target, List{TypeProperty}* out) @local
 
 <*
  Appends the properties of the type `decl` declares: a struct, enum, interface, typedef or alias.
+ @param [&in] decl
 *>
 fn void decl_properties(AnalyzerContext* context, Node* decl, List{TypeProperty}* out, int depth) @local
 {

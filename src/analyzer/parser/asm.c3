@@ -44,6 +44,7 @@ fn Node* parse_asm_block_stmt(ContextScope scope)
 <*
  asm_attributes ::= ('@pure' | '@align')*
  Each appears at most once; before a block, '{' must follow them.
+ @param [&inout] ctx
 *>
 fn void parse_asm_attributes(ParseContext* ctx, bool before_block) @local
 {
