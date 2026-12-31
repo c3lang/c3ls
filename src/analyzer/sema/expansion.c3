@@ -203,11 +203,7 @@ fn bool Expansion.covers(&self, SourceFile* sf, Location loc) => sf && sf.contai
 *>
 fn Argument*? Expansion.argument_of(&self, Node* param)
 {
-	foreach (idx, each : self.params)
-	{
-		if (each == param) return self.arguments[idx];
-	}
-	return NOT_FOUND~;
+	return self.arguments[array::index_of(self.params, param)!];
 }
 
 <*
@@ -475,32 +471,33 @@ macro Type* Expansion.@type_within(&self, AnalyzerContext* context, #type)
 fn Type* in_use(AnalyzerContext* context, Type* type) => context.expansion ? substitute(context, type, context.expansion.binding) : type;
 
 <*
- Visits the code of a macro body that can run: only the taken branch of a `$if` or `$switch`, and nothing after a jump.
+ Collects the nodes of a macro body that can run: only the taken branch of a `$if` or `$switch`, and nothing after a jump.
+ The body of a lambda is left out.
 *>
 struct ReachedWalk @local
 {
 	AnalyzerContext* context;
 	SourceFile* sf;
-	CursorVisitor on_enter;
-	void* data;
+	List{Node*} nodes;
 	<* The code after the current statement never runs. *>
 	bool has_jumped;
 	<* A `break` was seen, so the code after the enclosing `switch` can run. *>
 	bool has_broken;
 }
 
-fn void visit_reached(AnalyzerContext* context, SourceFile* sf, Node* body, CursorVisitor on_enter, void* data) @local
+fn List{Node*} reached_nodes(AnalyzerContext* context, SourceFile* sf, Node* body) @local
 {
-	ReachedWalk walk = { .context = context, .sf = sf, .on_enter = on_enter, .data = data };
+	ReachedWalk walk = { .context = context, .sf = sf };
+	walk.nodes.tinit();
 	cursor::visit(body, null, { .on_enter = &enter_reached }, &walk);
+	return walk.nodes;
 }
 
 fn ChildVisitResult enter_reached(Node* child, Node* parent, void* user_data) @local
 {
 	ReachedWalk* walk = user_data;
 	if (walk.has_jumped) return CONTINUE;
-	ChildVisitResult result = walk.on_enter(child, parent, walk.data);
-	if (result != RECURSE) return result;
+	walk.nodes.push(child);
 	VisitorHooks hooks = { .on_enter = &enter_reached };
 	switch (child.kind)
 	{
@@ -510,6 +507,8 @@ fn ChildVisitResult enter_reached(Node* child, Node* parent, void* user_data) @l
 			{
 				if (stmt) cursor::visit(stmt, child, hooks, walk);
 			}
+			return CONTINUE;
+		case LAMBDA_EXPR:
 			return CONTINUE;
 		case CT_ERROR_STMT:
 			walk.context.expansion.is_ruled_out = true;
@@ -570,46 +569,19 @@ fn bool ReachedWalk.jumps_in(&self, Node* stmt, Node* parent)
 }
 
 <*
- The values returned by a macro, null for a plain `return;`, and whether it uses `!`.
-*>
-struct ReturnSearch @local
-{
-	List{Node*} values;
-	bool rethrows;
-}
-
-fn ChildVisitResult find_return(Node* child, Node* parent, void* user_data) @local
-{
-	ReturnSearch* search = user_data;
-	switch (child.kind)
-	{
-		case LAMBDA_EXPR:
-			return CONTINUE;
-		case RETURN_STMT:
-			search.values.push(child.as(ReturnStmt).expr.get() ?? null);
-		case POST_UNARY_EXPR:
-			if (child.as(PostUnaryExpr).operator == UNARYOP_RETHROW) search.rethrows = true;
-		default:
-			break;
-	}
-	return RECURSE;
-}
-
-<*
  Return type of a macro, inferred from all `return` statements in `body`; null when unknown. It is optional when one of them
  can return a fault.
 *>
 fn Type* returned_type(AnalyzerContext* context, SourceFile* sf, Node* body) @local
 {
-	ReturnSearch search;
-	search.values.tinit();
-	visit_reached(context, sf, body, &find_return, &search);
 	Type* returned;
-	bool may_fail = search.rethrows;
-	foreach (value : search.values)
+	bool may_fail;
+	foreach (node : reached_nodes(context, sf, body))
 	{
+		if (node.kind == POST_UNARY_EXPR) may_fail |= node.as(PostUnaryExpr).operator == UNARYOP_RETHROW;
+		if (node.kind != RETURN_STMT) continue;
 		Type* type = context.lookup.builtin(VOID);
-		if (value)
+		if (try value = node.as(ReturnStmt).expr.get())
 		{
 			type = operand_type(context, sf, value, value.range.start, &may_fail);
 			if (value.kind == OPTIONAL_EXPR) continue;
@@ -645,42 +617,26 @@ fn Type* macro_type(AnalyzerContext* context, SourceFile* sf, CallExpr* call, Ca
 }
 
 <*
- Finds the first use of an untyped macro parameter that gives it a type: `T x = #init` or `x = #init`.
-*>
-struct UseSearch @local
-{
-	String name;
-	Node* declared_type;
-	Node* assigned_to;
-}
-
-fn ChildVisitResult find_use(Node* child, Node* parent, void* user_data) @local
-{
-	UseSearch* search = user_data;
-	if (search.declared_type || search.assigned_to) return BREAK;
-	switch (child.kind)
-	{
-		case VAR_DECL:
-			VarDecl* variable = child.as(VarDecl);
-			if (names_param(variable.init_expr.get() ?? null, search.name)) search.declared_type = variable.type.get() ?? null;
-		case BINARY_EXPR:
-			BinaryExpr* assignment = child.as(BinaryExpr);
-			if (assignment.op == OP_ASSIGN && names_param(assignment.right, search.name)) search.assigned_to = assignment.left;
-		default:
-			break;
-	}
-	return RECURSE;
-}
-
-<*
  Type of an untyped macro parameter, taken from its first use in `body`: `$Type` for `*val = #init`, when `val` is a `$Type*`.
 *>
 fn Type* type_where_used(AnalyzerContext* context, SourceFile* sf, Node* body, String name) @local
 {
-	UseSearch search = { .name = name };
-	visit_reached(context, sf, body, &find_use, &search);
-	if (search.declared_type) return resolve(context, sf, search.declared_type);
-	if (search.assigned_to) return type_of(context, sf, search.assigned_to, search.assigned_to.range.start);
+	foreach (node : reached_nodes(context, sf, body))
+	{
+		switch (node.kind)
+		{
+			case VAR_DECL:
+				VarDecl* variable = node.as(VarDecl);
+				if (!names_param(variable.init_expr.get() ?? null, name)) break;
+				if (try declared = variable.type.get()) return resolve(context, sf, declared);
+			case BINARY_EXPR:
+				BinaryExpr* assignment = node.as(BinaryExpr);
+				if (assignment.op != OP_ASSIGN || !names_param(assignment.right, name)) break;
+				return type_of(context, sf, assignment.left, assignment.left.range.start);
+			default:
+				break;
+		}
+	}
 	context.expansion.is_ruled_out = true;
 	return null;
 }
@@ -708,33 +664,18 @@ fn Type* param_type(AnalyzerContext* context, SourceFile* sf, CallTarget target,
 }
 
 <*
- Finds the first call to the body parameter `name` in a macro.
-*>
-struct BodyCallSearch @local
-{
-	String name;
-	CallExpr* call;
-}
-
-fn ChildVisitResult find_body_call(Node* child, Node* parent, void* user_data) @local
-{
-	BodyCallSearch* search = user_data;
-	if (search.call) return BREAK;
-	if (child.kind == CALL_EXPR && names_param(child.as(CallExpr).callee, search.name)) search.call = child.as(CallExpr);
-	return RECURSE;
-}
-
-<*
  Type of the argument at `position` that `body` passes to its body parameter `name`.
 *>
 fn Type* type_passed(AnalyzerContext* context, SourceFile* sf, Node* body, String name, sz position) @local
 {
-	BodyCallSearch search = { .name = name };
-	visit_reached(context, sf, body, &find_body_call, &search);
-	if (!search.call) context.expansion.is_ruled_out = true;
-	if (!search.call || position >= search.call.args.len || !search.call.args[position]) return null;
-	Node* arg = search.call.args[position];
-	return type_of(context, sf, arg, arg.range.start);
+	foreach (node : reached_nodes(context, sf, body))
+	{
+		if (node.kind != CALL_EXPR || !names_param(node.as(CallExpr).callee, name)) continue;
+		NodeArray args = node.as(CallExpr).args;
+		return position < args.len && args[position] ? type_of(context, sf, args[position], args[position].range.start) : null;
+	}
+	context.expansion.is_ruled_out = true;
+	return null;
 }
 
 <*
