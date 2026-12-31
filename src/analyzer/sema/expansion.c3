@@ -256,6 +256,7 @@ fn Type* Argument.typed(&self, AnalyzerContext* context)
 
 <*
  `type`, the declared type of the parameter. For an open length like `int[*]`, the argument gives the length.
+ @param [&inout] context
 *>
 fn Type* Argument.typed_as(&self, AnalyzerContext* context, Type* type)
 {

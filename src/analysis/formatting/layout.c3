@@ -62,6 +62,9 @@ fn sz first_mark_at(WrapMark[] marks, sz offset) @local
 <*
  Appends `text[from:to - from]` on a new line unless `first`, at indent
  `level` plus `pad` spaces, wrapped at the `marks` in it outside `group`.
+ @param [&inout] out
+ @param [&inout] first
+ @require from >= 0 && from <= to
 *>
 fn void append_piece(DString* out, String text, sz from, sz to, sz level, sz pad, ulong group, WrapMark[] marks, bool* first, FormatConfig config) @local
 {

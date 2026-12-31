@@ -227,6 +227,7 @@ struct PublishDiagnosticsResult
 <*
  Diagnostics shown for `file_path`: all of the project that owns it, or of `ws` when none does,
  and c3c's from every other project, whose build also reports on the files it uses.
+ @param [&in] ws
 *>
 fn LspDiagnostic[] diagnostics_for_path(String file_path, LspWorkspace* ws)
 {

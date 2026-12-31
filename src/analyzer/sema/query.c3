@@ -3307,6 +3307,7 @@ fn Node*? find_generic_param(GenericDecl* gd, String name)
 <*
  Declaration `name` refers to at its position: a generic parameter in
  scope, else the visible type declaration, else null.
+ @param [&in] name
 *>
 fn Node*? TypeNameScope.resolve(&self, Ident* name)
 {

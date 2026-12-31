@@ -1616,6 +1616,7 @@ fn Node* parse_featdef_decl(ContextScope scope)
 <*
  decl_tail ::= generic_decl? attributes?
  Read after the name and signature of every global declaration.
+ @param [&inout] decl
 *>
 fn void parse_decl_tail(ContextScope scope, DeclHeader* decl)
 {
