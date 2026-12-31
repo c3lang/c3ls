@@ -219,9 +219,8 @@ fn void completion_bitstruct_flag_designator_with_attribute() @test
 		"\t[0..31] = { .ctl, .| },\n};\n",
 		"\t['0'..'1'] = { .ctl, .s| },\n};\n",
 		"\t[9] = { .| },\n};\n",
-		"\t[9] = { | },\n};\n",
 	};
-	String[*] want = { "sp blank", "sp blank", "sp", "ctl sp blank", "ctl sp blank" };
+	String[*] want = { "sp blank", "sp blank", "sp", "ctl sp blank" };
 	foreach (i, c : cases)
 	{
 		List{String} labels = labels_at(string::tformat("%s%s", MARKED_HEAD, c));

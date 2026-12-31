@@ -375,7 +375,7 @@ fn void test_some_reported_trunc_and_custom_clamp() @test
 	defer proj.free();
 
 	String math_code = `module std::math;
-fn double double.trunc(double self) => self;
+fn float float.trunc(float self) => self;
 macro clamp(val, min, max) => val;
 `;
 

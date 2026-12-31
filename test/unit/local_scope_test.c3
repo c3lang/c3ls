@@ -82,3 +82,62 @@ fn void locals_have_their_inferred_types()
 	test::eq(locals_at(string::tformat("%sfn void f(int[] xs)\n{\n\tforeach (i, v : xs)\n\t{\n\t\t|\n\t}\n}\n", HEAD)), "xs:int[] i:sz v:int ");
 	test::eq(locals_at(string::tformat("%smacro int m()\n{\n\tvar total = 3;\n\t|\n}\n", HEAD)), "total:int ");
 }
+
+fn void unfinished_code_sees_its_locals()
+{
+	String[] sources = {
+		"fn void f()\n{\n\tint one;\n\t|",
+		"fn void f()\n{\n\tint one;\n\to|",
+		"fn void f()\n{\n\tint one;\n\tone = |",
+		"fn void f()\n{\n\tint one;\n\tg(|",
+		"fn void f(int one)\n{\n\tif (one) |",
+		"fn void f(int one)\n{\n\tif (one)\n\t{\n\t\t|",
+		"fn int f(int one)\n{\n\treturn |",
+		"fn int f(int one)\n{\n\tswitch (one)\n\t{\n\t\tcase 1:\n\t\t\tone++;\n\t\t\t|",
+		"fn int f(int one) => |",
+		"fn int f(int one) => o|",
+		"macro f(int one) => 1 + |",
+	};
+	foreach (source : sources) foreach (after : (String[]){ "", "\n\nfn void g() {}\n" })
+	{
+		String marked = string::tformat("module t;\n%s%s", source, after);
+		assert(locals_at(marked) == "one:int ", "%s: %s", marked, locals_at(marked));
+	}
+	// Without its `;`, a variable is visible from the next line on.
+	test::eq(locals_at("module t;\nfn void f()\n{\nint one = 5\no|\n}\n"), "one:int ");
+	test::eq(locals_at("module t;\nfn void f(int one) {}|"), "");
+	test::eq(locals_at("module t;\nfn void f(int one) {}\n|\nfn void g() {}\n"), "");
+}
+
+fn void a_case_goes_on_to_the_next_one()
+{
+	String source = "module t;\nfn void f()\n{\n\tswitch (1)\n\t{\n\t\tcase 1:\n\t\t\tint one;\n%s\t\tcase 2:\n\t\t\tint two;\n%s\t}\n}\n";
+	test::eq(locals_at(string::tformat(source, "\t\t\t|\n", "")), "one:int ");
+	test::eq(locals_at(string::tformat(source, "", "\t\t\t|\n")), "two:int ");
+}
+
+fn void an_empty_case_body_offers_locals()
+{
+	String source = "module t;\nfn void f(int one)\n{\n\tswitch (one)\n\t{\n\t\t%s\n\t}\n}\n";
+	foreach (label : (String[]){ "case 1: |", "case 1:\n\t\t\t|", "default:\n\t\t\t|", "case 1:\n\t\t\t|\n\t\tcase 2:" })
+	{
+		test::eq(locals_at(string::tformat(source, label)), "one:int ");
+	}
+	// Typing the `:` itself asks for nothing.
+	test::eq(locals_at(string::tformat(source, "case 1:|")), "");
+	test::eq(locals_at(string::tformat(source, "default:|")), "");
+}
+
+fn void a_missing_body_leaves_the_brace_to_its_block()
+{
+	test::eq(locals_at("module t;\nfn void f(int one)\n{\n\t{\n\t\tint two;\n\t\tif (one)\n\t}\n\t|\n}\n"), "one:int ");
+}
+
+fn void a_short_lambda_sees_its_parameters()
+{
+	foreach (body : (String[]){ "|", " |", " o|", " 1 + |", " 1 +|" })
+	{
+		test::eq(locals_at(string::tformat("module t;\nalias Callback = fn int(int);\nfn void f()\n{\n\tCallback call = fn int(int one) =>%s;\n}\n", body)), "one:int ");
+	}
+	test::eq(locals_at("module t;\nalias Callback = fn int(int);\nfn void f()\n{\n\tCallback call = fn int(int one) { return one; }|;\n}\n"), "");
+}

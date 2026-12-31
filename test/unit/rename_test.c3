@@ -822,3 +822,35 @@ fn int twice(int count)
 	WorkspaceEdit e = fx.rename("a.c3", "count", 3, "n")!!;
 	fx.expect(e, "count", "n", { "a.c3" }, { { 0, 1, 2, 3, 4, 5 } });
 }
+
+fn void a_rename_covers_the_docs_of_interface_methods_and_function_types() @test
+{
+	Fx fx;
+	fx.init();
+	defer fx.free();
+	fx.add("a.c3", `module t;
+const LIMIT = 10;
+interface Runner
+{
+	<*
+	 @param speed : "how fast"
+	 @require speed < LIMIT
+	*>
+	fn int run(int speed);
+}
+<*
+ @param pace : "how fast"
+ @require pace < LIMIT
+*>
+alias Callback = fn void(int pace);
+`);
+	foreach (word : (String[]){ "speed", "pace", "LIMIT" })
+	{
+		String new_name = word == "LIMIT" ? "TOP" : "rate";
+		for (int site = 0; site < 3; site++)
+		{
+			WorkspaceEdit edit = fx.rename("a.c3", word, site, new_name)!!;
+			fx.expect(edit, word, new_name, { "a.c3" }, { { 0, 1, 2 } });
+		}
+	}
+}

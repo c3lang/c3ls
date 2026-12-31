@@ -80,12 +80,20 @@ fn void non_hex_char_escapes_reported() @test
 	assert(errs.len == 7, "%s", errs);
 }
 
-fn void unicode_char_escape_with_extra_characters_reported() @test
+fn void unicode_char_with_extra_characters_reported() @test
 {
-	foreach (esc : (String[]){ `\u00e9X`, `\U0001F600X` })
+	foreach (text : (String[]){ `\u00e9X`, `\U0001F600X`, `X\u00e9`, `éX`, `Xé` })
 	{
-		Diag[] errs = diag_capture::errors_for(string::tformat("module t;\nuint c = '%s';\nint y = 1;\n", esc));
-		assert(errs.len == 1, "%s: %s", esc, errs);
-		test::eq(errs[0].message, string::tformat("Character literals with '\\%c' can only contain one character, please remove this one.", esc[1]));
+		Diag[] errs = diag_capture::errors_for(string::tformat("module t;\nuint c = '%s';\nint y = 1;\n", text));
+		assert(errs.len == 1, "%s: %s", text, errs);
+		test::eq(errs[0].message, "A unicode character must be the only one in a character literal");
 	}
+}
+
+fn void character_literals_hold_up_to_sixteen_bytes() @test
+{
+	Diag[] errs = diag_capture::errors_for("module t;\nuint a = 'ab\\n';\nuint128 b = '0123456789abcdef';\nuint c = 'é';\n");
+	assert(errs.len == 0, "%s", errs);
+	errs = diag_capture::errors_for("module t;\nuint128 b = '0123456789abcdefg';\nint y = 1;\n");
+	assert(errs.len == 1, "%s", errs);
 }

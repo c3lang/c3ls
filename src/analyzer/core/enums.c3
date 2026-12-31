@@ -82,15 +82,16 @@ fn OverloadKind get_overload_kind(TokenKind kind)
 	}
 }
 
-enum InOutModifier : char
+enum InOutModifier : char (String name)
 {
-	ANY,
-	IN,
-	OUT,
-	INOUT,
-	OWN,
-	DROP,
-	INIT,
+	<* No modifier written. The name has a space so that no token matches it. *>
+	ANY   { "no modifier" },
+	IN    { "in" },
+	OUT   { "out" },
+	INOUT { "inout" },
+	OWN   { "own" },
+	DROP  { "drop" },
+	INIT  { "init" },
 }
 
 enum Visibility : char
@@ -248,6 +249,10 @@ enum UnaryOpKind : char
 	UNARYOP_INC,
 	UNARYOP_DEC,
 	UNARYOP_TADDR,
+	<* `value!` *>
+	UNARYOP_RETHROW,
+	<* `value!!` *>
+	UNARYOP_FORCE_UNWRAP,
 }
 
 fn UnaryOpKind? unaryop_from_token(TokenKind kind)

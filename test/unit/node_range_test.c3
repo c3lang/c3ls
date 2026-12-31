@@ -94,7 +94,8 @@ fn void statement_ranges_end_at_their_last_token() @test
 	assert(ends_with(first[NodeKind.FOR_STMT.ordinal], "{ x++; }"));
 	assert(ends_with(first[NodeKind.DO_WHILE_STMT.ordinal], "while (x > 0);"));
 	assert(ends_with(first[NodeKind.FOREACH_STMT.ordinal].as(ForeachStmt).variable, "v"));
-	assert(ends_with(first[NodeKind.CASE_STMT.ordinal], "nextcase 2;"));
+	// A case has no closing token, so it extends to the line of the next one.
+	assert(ends_with(first[NodeKind.CASE_STMT.ordinal], "nextcase 2;\n"));
 	assert(ends_with(first[NodeKind.NEXTCASE_STMT.ordinal], "nextcase 2;"));
 	assert(ends_with(first[NodeKind.CONTINUE_BREAK_STMT.ordinal], "break;"));
 	assert(ends_with(first[NodeKind.CT_IF_STMT.ordinal], "$endif"));
@@ -129,4 +130,74 @@ fn void missing_operand_keeps_the_body_of_its_if() @test
 	kinds.tinit();
 	foreach (stmt : sf.ast.statements[1].as(FnDecl).body.get()!!.as(CompoundStmt).statements) kinds.appendf("%s ", stmt.kind);
 	test::eq(kinds.str_view(), "IF_STMT VAR_DECL ");
+}
+
+fn void missing_initializer_value_keeps_the_statement_after_it() @test
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	proj.workspace.process_file("/virtual/missing_value.c3", "module t;\nfn void f()\n{\n\tint[2] c = { , 1 };\n\tif (c[0]) {}\n\tint z = 1;\n}\n");
+	SourceFile* sf = proj.workspace.get_source_file_by_path("/virtual/missing_value.c3")!!;
+	DString kinds;
+	kinds.tinit();
+	foreach (stmt : sf.ast.statements[1].as(FnDecl).body.get()!!.as(CompoundStmt).statements) kinds.appendf("%s ", stmt.kind);
+	test::eq(kinds.str_view(), "VAR_DECL IF_STMT VAR_DECL ");
+}
+
+const String UNFINISHED = `
+module app;
+struct Bag { int[] list; int count; }
+alias Callback = fn int ( int first );
+macro @twice ( int first ; @body ( int each ) ) => $$abs ( first ) ;
+fn int Bag.at ( &self , int nth ) @operator ( [ ] ) => self.list [ nth ] ;
+fn int* Bag.ref ( &self , int nth ) @operator ( & [ ] ) { return &self.list [ nth ] ; }
+fn void main ( )
+{
+	int one = - 1 ;
+	int[4] list ;
+	one = one + 2 ;
+	assert ( one == ( 1 + 2 ) ) ;
+	if ( one ) one ++ ;
+	if ( one ) { one ++ ; } else { return ; }
+	for ( int nth = 0 ; nth < 3 ; nth ++ ) one += nth ;
+	foreach ( value : list [ 1 .. 2 ] ) one = value ;
+	while ( one > 0 ) one -- ;
+	defer one -- ;
+	switch ( one )
+	{
+		case 1 .. 2 : nextcase 3 ;
+		case 3 : one = 4 ;
+		default : break ;
+	}
+	Callback call = fn int ( int first ) => first ;
+	call = fn int ( int first ) { return first ; } ;
+	Bag bag = { .list = { 1 , 2 } , .count = one ? 1 : 2 } ;
+}
+`;
+
+fn ChildVisitResult check_inside_parent(Node* child, Node* parent, void* source)
+{
+	if (!child) return CONTINUE;
+	assert(!parent || parent.range.contains_range(child.range), "%s outside its %s in:%s", child.kind, parent.kind, *(String*)source);
+	return RECURSE;
+}
+
+fn void nodes_of_unfinished_code_lie_inside_their_parents() @test
+{
+	foreach (at, letter : UNFINISHED)
+	{
+		if (letter != ' ' && letter != '\n') continue;
+		@pool()
+		{
+			String source = UNFINISHED[..at];
+			AnalyzerContext* context = context::create(tmem);
+			defer context::free(context);
+			context::process(context, source, "unfinished.c3");
+			foreach (stmt : context.files.get("unfinished.c3")!!.ast.statements)
+			{
+				if (stmt) cursor::visit(stmt, null, { .on_enter = &check_inside_parent }, &source);
+			}
+		};
+	}
 }

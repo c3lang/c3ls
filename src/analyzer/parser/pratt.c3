@@ -217,6 +217,8 @@ fn Node* parse_prefix_expr(ContextScope scope)
 			return parse_lengthof_expr(scope);
 		case CT_STRINGIFY:
 			return parse_ct_stringify_expr(scope);
+		case CT_EMBED:
+			return parse_ct_embed_expr(scope);
 		case CT_VAARG:
 			return parse_vaarg_expr(scope);
 		case CT_REFLECT:
@@ -225,7 +227,6 @@ fn Node* parse_prefix_expr(ContextScope scope)
 		case CONST_IDENT:
 		case AT_IDENT:
 		case CT_IDENT:
-		case CT_EMBED:
 		case HASH_IDENT:
 		case TYPE_IDENT:
 			return parse_ident_expr(scope);
@@ -274,6 +275,7 @@ fn Node* parse_prefix_expr(ContextScope scope)
 				case CT_ENDIF:
 				case CT_ENDFOR:
 				case CT_ENDFOREACH:
+				case EOF:
 					return ctx.ast.error(ctx.missing_token_range());
 				default:
 					if (token_type_ends_case(tok.kind)) return ctx.ast.error(ctx.missing_token_range());

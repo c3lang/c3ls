@@ -38,7 +38,7 @@ fn Node* parse_fn_decl(ContextScope scope)
 	diagnostics::log_debug("parse_fn");
 
 	FnDecl* node = scope.ctx.ast.alloc_node(FnDecl, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	if (!parse_fn_name_and_type(scope, node))
 	{
@@ -140,7 +140,6 @@ fn bool parse_fn_body(ContextScope scope, FnDecl* func)
 			}
 			));
 			func.body.set(body);
-			if (body) func.range.end = body.range.end;
 		case IMPLIES:
 			advance(ctx);
 			if (flags.is_extern)
@@ -154,17 +153,14 @@ fn bool parse_fn_body(ContextScope scope, FnDecl* func)
 			}
 			), true);
 			func.body.set(body);
-			if (body) func.range.end = body.range.end;
 		case EOS:
-			func.range.end = ctx.current.end();
 			advance(ctx);
 		default:
-			if (is_token_start_of_decl(ctx.current.kind))
+			if (at_start_of_decl(ctx))
 			{
 				diagnostics::error(ctx.context, ctx.current.range(), "Expected function body or ';'");
 				return false;
 			}
-			func.range.end = ctx.current.end();
 			expect(ctx, func, EOS);
 	}
 

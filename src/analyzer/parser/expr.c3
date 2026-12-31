@@ -32,7 +32,7 @@ fn Node* parse_fn_type_expr(ContextScope scope) => @pool()
 	Range start = ctx.current.range();
 	advance(ctx);
 	TypeExpr* node = ctx.ast.alloc_node(TypeExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	node.type_kind = TYPE_FUNCTION;
 	node.func.ret_type = parse_type_expr(scope);
 	node.func.params = parse_parameter_list(scope);
@@ -80,7 +80,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 			return parse_fn_type_expr(scope);
 		default:
 			// A declaration keyword: the type before it is missing.
-			if (is_token_start_of_decl(ctx.current.kind))
+			if (at_start_of_decl(ctx))
 			{
 				diagnostics::error(ctx.context, ctx.current.range(), "Expected a type here.");
 				return ctx.ast.error(ctx.missing_token_range());
@@ -88,7 +88,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 	}
 
 	TypeExpr* current_type = ctx.ast.alloc_node(TypeExpr, start);
-	defer current_type.range.end = ctx.peek(-1).end();
+	defer current_type.range.end = ctx.node_end();
 
 	switch (true)
 	{
@@ -141,7 +141,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 		}
 	}
 	// The base type ends at its name: suffixes such as `{int}` wrap it in new nodes.
-	current_type.range.end = ctx.peek(-1).end();
+	current_type.range.end = ctx.node_end();
 
 	while (true)
 	{
@@ -204,7 +204,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 					vec_node.array.simd.set(simd);
 					advance(ctx);
 				}
-				vec_node.range.end = ctx.peek(-1).end();
+				vec_node.range.end = ctx.node_end();
 
 				current_type = vec_node;
 				continue;
@@ -239,7 +239,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 					break;
 			}
 
-			arr_node.range.end = ctx.peek(-1).end();
+			arr_node.range.end = ctx.node_end();
 			current_type = arr_node;
 			continue;
 
@@ -250,7 +250,7 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 				gen_node.type_kind = TYPE_GENERIC;
 				gen_node.generic.base = current_type;
 				gen_node.generic.params = parse_generics_list(scope);
-				gen_node.range.end = ctx.peek(-1).end();
+				gen_node.range.end = ctx.node_end();
 
 				current_type = gen_node;
 				continue;
@@ -286,7 +286,6 @@ fn Node* parse_ident_expr(ContextScope scope)
 		case CONST_IDENT:
 		case AT_IDENT:
 		case CT_IDENT:
-		case CT_EMBED:
 		case HASH_IDENT:
 			{
 				Range full_range = path_prefix ? (Range){ path_prefix.range.start, tok.end() } : (Range){ start.start, tok.end() };
@@ -295,7 +294,7 @@ fn Node* parse_ident_expr(ContextScope scope)
 				ident.path_expr.set(path_prefix);
 
 				advance(ctx);
-				ident.range.end = ctx.peek(-1).end();
+				ident.range.end = ctx.node_end();
 				return ident;
 			}
 		default:
@@ -305,27 +304,24 @@ fn Node* parse_ident_expr(ContextScope scope)
 	}
 }
 
-fn void parse_join_strings(ContextScope scope, String* list)
+<*
+ Joins adjacent string literals and returns the text between the quotes. Raw strings are escaped, so that all parts
+ read the same way.
+*>
+fn String parse_join_strings(ContextScope scope) @local
 {
 	ParseContext* ctx = scope.ctx;
-
-	if (ctx.eof() || !ctx.is(STRING_LITERAL)) return;
-
-	Token first_tok = ctx.current;
-	String current_str = first_tok.value()[1 : ^ 2];
-	advance(ctx);
-
+	DString joined;
+	joined.tinit();
 	while (!ctx.eof() && ctx.is(STRING_LITERAL))
 	{
-		Token next_tok = ctx.current;
-		String next_str = next_tok.value()[1 : ^ 2];
-
-		current_str = current_str.tconcat(next_str);
-
+		String literal = ctx.current.value();
+		String text = literal[1:^2];
+		if (literal[0] == '`') text = text.treplace("``", "`").treplace(`\`, `\\`).treplace(`"`, `\"`).treplace("\n", `\n`);
+		joined.append(text);
 		advance(ctx);
 	}
-
-	* list = current_str.copy(ctx.allocator);
+	return joined.copy_str(ctx.allocator);
 }
 
 <*
@@ -410,7 +406,7 @@ fn Node* parse_literal_expr(ContextScope scope) => @pool()
 	Range start = ctx.current.range();
 	LiteralExpr* literal = ctx.ast.alloc_node(LiteralExpr, start);
 	if (!read_literal(scope, literal)) return ctx.ast.error(start);
-	literal.range.end = ctx.peek(-1).end();
+	literal.range.end = ctx.node_end();
 	return literal;
 }
 
@@ -497,6 +493,7 @@ fn bool read_literal(ContextScope scope, LiteralExpr* literal) @local
 		}
 
 		String pure_digits = body[0 : end_idx];
+		String suffix = body[end_idx..];
 		uint128? value = pure_digits.to_uint128(base);
 		if (catch err = value)
 		{
@@ -505,12 +502,14 @@ fn bool read_literal(ContextScope scope, LiteralExpr* literal) @local
 			return false;
 		}
 		literal.integer = value;
+		literal.number = integer_type(value, suffix, base == 10);
 		advance(ctx);
 		break;
 		case FLOAT_DECIMAL_LITERAL:
 		case FLOAT_HEX_LITERAL:
 			{
 				literal.literal_kind = REAL_LITERAL;
+				literal.number = (token_text[^1] | 32) == 'f' ? FLOAT : DOUBLE;
 				String clean_string = token_text.treplace("_", "");
 				sz len              = clean_string.len;
 				if (len > 0)
@@ -546,8 +545,7 @@ fn bool read_literal(ContextScope scope, LiteralExpr* literal) @local
 		}
 		case STRING_LITERAL:
 			literal.literal_kind = STRING_LITERAL;
-			literal.string = "";
-			parse_join_strings(scope, &literal.string);
+			literal.string = parse_join_strings(scope);
 			break;
 		case BYTES_LITERAL:
 			literal.literal_kind = BYTES_LITERAL;
@@ -558,97 +556,123 @@ fn bool read_literal(ContextScope scope, LiteralExpr* literal) @local
 			
 		case CHAR_LITERAL:
 			literal.literal_kind = INT_LITERAL;
-
-			String clean_char = token_text[1 : ^ 2];
-
-			if (clean_char.len == 0)
-			{
-				diagnostics::error(ctx.context, token.range(), "Empty character literal encountered");
-				advance(ctx);
-				return false;
-			}
-
-			switch (clean_char[0])
-			{
-			case '\\':
-				if (clean_char.len < 2)
-				{
-					diagnostics::error(ctx.context, token.range(), "Malformed escape sequence in character literal");
-					advance(ctx);
-					return false;
-				}
-
-				switch (clean_char[1])
-				{
-				case 'n': literal.integer = (uint128)'\n'; break;
-				case 'r': literal.integer = (uint128)'\r'; break;
-				case 't': literal.integer = (uint128)'\t'; break;
-				case '\\': literal.integer = (uint128)'\\'; break;
-				case '\'': literal.integer = (uint128)'\''; break;
-				case '"': literal.integer = (uint128)'"'; break;
-				case '0': literal.integer = (uint128)'\0'; break;
-				case 'a':  literal.integer = (uint128)0x07; break;
-				case 'b':  literal.integer = (uint128)0x08; break;
-				case 'e':  literal.integer = (uint128)0x1B; break;
-				case 'f':  literal.integer = (uint128)0x0C; break;
-				case 'v':  literal.integer = (uint128)0x0B; break;
-				case 'x':
-					if (clean_char.len < 4 || !clean_char[2].is_xdigit() || !clean_char[3].is_xdigit())
-					{
-						diagnostics::error(ctx.context, token.range(), "Malformed hex escape sequence");
-						advance(ctx);
-						return false;
-					}
-
-					char hi = clean_char[2];
-					char lo = clean_char[3];
-
-					literal.integer = (uint128)((char.from_hex(hi) << 4) | char.from_hex(lo));
-					break;
-				case 'u':
-				case 'U':
-					sz digits = clean_char[1] == 'u' ? 4 : 8;
-					uint code_point;
-					bool valid = clean_char.len >= 2 + digits;
-					if (valid)
-					{
-						foreach (character : clean_char[2 : digits])
-						{
-							if (!character.is_xdigit())
-							{
-								valid = false;
-								break;
-							}
-							code_point = code_point << 4 | char.from_hex(character);
-						}
-					}
-					if (!valid)
-					{
-						diagnostics::error(ctx.context, token.range(), "Malformed unicode escape sequence");
-						advance(ctx);
-						return false;
-					}
-					if (clean_char.len > 2 + digits)
-					{
-						diagnostics::error(ctx.context, token.range(), "Character literals with '\\%c' can only contain one character, please remove this one.", clean_char[1]);
-						advance(ctx);
-						return false;
-					}
-					literal.integer = (uint128)code_point;
-					break;
-				default:
-					diagnostics::error(ctx.context, token.range(), "Unsupported escape sequence '\\%c'", clean_char[1]);
-					advance(ctx);
-					return false;
-			}
-			default:
-				literal.integer = (uint128)clean_char[0];
-		}
-		advance(ctx);
-		break;
+			bool is_valid = read_characters(ctx, token, literal);
+			advance(ctx);
+			return is_valid;
 		default:
 			unreachable("Not implemented! (%s)", token.kind.description);
 	}
+	return true;
+}
+
+<*
+ The smallest type that holds an integer literal, starting at the one `suffix` asks for. Only literals with a `u`
+ suffix, or not written in decimal, can be unsigned.
+*>
+fn PrimitiveType integer_type(uint128 value, String suffix, bool is_decimal) @local
+{
+	bool is_unsigned = suffix.len && (suffix[0] | 32) == 'u';
+	sz longs = min(is_unsigned ? suffix.len - 1 : suffix.len, 2);
+	foreach (type : (PrimitiveType[*]){ INT, UINT, LONG, ULONG, INT128, UINT128 }[longs * 2..])
+	{
+		if (type.is_signed ? is_unsigned : !is_unsigned && is_decimal) continue;
+		sz bits = type.is_signed ? type.size * 8 - 1 : type.size * 8;
+		if (bits == 128 || value >> bits == 0) return type;
+	}
+	return INT128;
+}
+
+<*
+ Reads a character literal into `literal`: up to sixteen bytes, highest first, or a single unicode character.
+ Reports an error and returns false when it is malformed.
+ @param [&out] literal
+*>
+fn bool read_characters(ParseContext* ctx, Token token, LiteralExpr* literal) @local
+{
+	String text = token.value()[1:^2];
+	if (!text.len)
+	{
+		diagnostics::error(ctx.context, token.range(), "Empty character literal encountered");
+		return false;
+	}
+
+	uint128 value;
+	sz width;
+	for (sz pos = 0, sz size = 1; pos < text.len; pos += size)
+	{
+		uint code = text[pos];
+		sz unicode_width;
+		size = 1;
+		if (code >= 0x80)
+		{
+			size = text.len - pos;
+			Char32? character = conv::utf8_to_char32(&text[pos], &size);
+			if (catch character)
+			{
+				diagnostics::error(ctx.context, token.range(), "Invalid UTF-8 in a character literal");
+				return false;
+			}
+			code = character;
+			unicode_width = code > 0xFFFF ? 4 : 2;
+		}
+		else if (code == '\\')
+		{
+			if (pos + 1 == text.len)
+			{
+				diagnostics::error(ctx.context, token.range(), "Malformed escape sequence in character literal");
+				return false;
+			}
+			char escape = text[pos + 1];
+			size = 2;
+			switch (escape)
+			{
+				case 'n': code = '\n';
+				case 'r': code = '\r';
+				case 't': code = '\t';
+				case '0': code = '\0';
+				case 'a': code = 0x07;
+				case 'b': code = 0x08;
+				case 'e': code = 0x1B;
+				case 'f': code = 0x0C;
+				case 'v': code = 0x0B;
+				case '\\':
+				case '\'':
+				case '"': code = escape;
+				case 'x':
+				case 'u':
+				case 'U':
+					sz digits = escape == 'x' ? 2 : escape == 'u' ? 4 : 8;
+					code = 0;
+					for (; size < 2 + digits; size++)
+					{
+						if (pos + size == text.len || !text[pos + size].is_xdigit())
+						{
+							diagnostics::error(ctx.context, token.range(), "Malformed %s escape sequence", escape == 'x' ? "hex" : "unicode");
+							return false;
+						}
+						code = code << 4 | char.from_hex(text[pos + size]);
+					}
+					if (escape != 'x') unicode_width = digits / 2;
+				default:
+					diagnostics::error(ctx.context, token.range(), "Unsupported escape sequence '\\%c'", escape);
+					return false;
+			}
+		}
+		if (unicode_width && size < text.len)
+		{
+			diagnostics::error(ctx.context, token.range(), "A unicode character must be the only one in a character literal");
+			return false;
+		}
+		value = value << 8 | code;
+		width += unicode_width ?: 1;
+	}
+	if (width > 16)
+	{
+		diagnostics::error(ctx.context, token.range(), "The character literal exceeds 16 characters");
+		return false;
+	}
+	literal.integer = value;
+	literal.number = width == 1 ? CHAR : width == 2 ? USHORT : width <= 4 ? UINT : width <= 8 ? ULONG : UINT128;
 	return true;
 }
 
@@ -669,7 +693,7 @@ fn Node* parse_path_expr(ContextScope scope, PathExprOptions options = {}) => @p
 	}
 
 	PathExpr* node = ctx.ast.alloc_node(PathExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	DString sb; sb.tinit();
 
 	while LOOP: (ctx.is(IDENT))
@@ -738,7 +762,7 @@ fn Node* parse_unary_expr(ContextScope scope)
 	Range start = ctx.current.range();
 	bool is_bang_bang = ctx.is(BANGBANG);
 	UnaryExpr* node = ctx.ast.alloc_node(UnaryExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	UnaryOpKind? op  = core::unaryop_from_token(ctx.current.kind);
 	if (catch op)
 	{
@@ -753,7 +777,7 @@ fn Node* parse_unary_expr(ContextScope scope)
 	node.expr = parse_expr(scope, UNARY);
 	if (is_bang_bang)
 	{
-		UnaryExpr* outer = ctx.ast.alloc_node(UnaryExpr, { start.start, node.expr.range.end });
+		UnaryExpr* outer = ctx.ast.alloc_node(UnaryExpr, { start.start, ctx.node_end() });
 		outer.expr = node;
 		outer.operator = UNARYOP_NOT;
 		return outer;
@@ -766,16 +790,16 @@ fn Node* parse_post_unary_expr(ContextScope scope, Node* left, Precedence bp)
 	ParseContext* ctx = scope.ctx;
 	Range start = { left.range.start, ctx.current.end() };
 	PostUnaryExpr* node = ctx.ast.alloc_node(PostUnaryExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
-	UnaryOpKind? op = core::unaryop_from_token(ctx.current.kind);
-	if (catch op)
+	defer node.range.end = ctx.node_end();
+	switch (ctx.current.kind)
 	{
-		diagnostics::error(ctx.context, ctx.current.range(), "'%s' is not a unary operator.", ctx.current.value());
-		error_node(ctx, node);
-	}
-	else
-	{
-		node.operator = op;
+		case BANG: node.operator = UNARYOP_RETHROW;
+		case BANGBANG: node.operator = UNARYOP_FORCE_UNWRAP;
+		case PLUSPLUS: node.operator = UNARYOP_INC;
+		case MINUSMINUS: node.operator = UNARYOP_DEC;
+		default:
+			diagnostics::error(ctx.context, ctx.current.range(), "'%s' is not a unary operator.", ctx.current.value());
+			error_node(ctx, node);
 	}
 	node.expr = left;
 	advance(ctx);
@@ -786,7 +810,7 @@ fn Node* parse_expr_list(ContextScope scope) => @pool()
 {
 	ParseContext* ctx = scope.ctx;
 	ExprList* node = ctx.ast.alloc_node(ExprList, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	List{Node*} exprs;
 	exprs.tinit();
 	while (!ctx.eof())
@@ -804,7 +828,7 @@ fn Node* parse_contract_expr(ContextScope scope)
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	ContractExpr* node = ctx.ast.alloc_node(ContractExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	if (ctx.is(LBRACKET))
 	{
@@ -844,7 +868,7 @@ fn Node* parse_call_expr(ContextScope scope, Node* callee)
 	ParseContext* ctx = scope.ctx;
 	Range start = callee.range;
 	CallExpr* node = ctx.ast.alloc_node(CallExpr, callee.range);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	expect(ctx, node, LPAREN);
 	node.callee = callee;
 
@@ -920,7 +944,7 @@ fn Node* parse_catch_expr(ContextScope scope) => @pool()
 	ParseContext* ctx = scope.ctx;
 	CatchExpr* node = ctx.ast.alloc_node(CatchExpr, ctx.current.range());
 	advance(ctx);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	Node* sub_expr = starts_declaration(ctx) ? parse_type_expr(scope) : parse_try_chain_expr(scope);
 
@@ -990,7 +1014,7 @@ fn Node* parse_cond_expr(ContextScope scope) => @pool()
 {
 	ParseContext* ctx = scope.ctx;
 	CondExpr* node = ctx.ast.alloc_node(CondExpr, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	List{Node*} exprs;
 	exprs.tinit();
@@ -1032,7 +1056,7 @@ fn Node* parse_try_expr(ContextScope scope)
 	ParseContext* ctx = scope.ctx;
 	TryExpr* node = ctx.ast.alloc_node(TryExpr, ctx.current.range());
 	advance(ctx);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	Node* lhs = starts_declaration(ctx) ? parse_type_expr(scope) : parse_try_chain_expr(scope);
 
@@ -1063,7 +1087,7 @@ fn Node* parse_try_unwrap_chain_expr(ContextScope scope)
 {
 	ParseContext* ctx = scope.ctx;
 	TryUnwrapChainExpr* node = ctx.ast.alloc_node(TryUnwrapChainExpr, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	List{Node*} exprs;
 	exprs.tinit();
 	exprs.push(parse_try_expr(scope));
@@ -1077,7 +1101,7 @@ fn Node* parse_ternary_expr(ContextScope scope, Node* left)
 	ParseContext* ctx = scope.ctx;
 	Range start = left ? (Range){ left.range.start, ctx.current.end() } : ctx.current.range();
 	TernaryExpr* node = ctx.ast.alloc_node(TernaryExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	node.is_const = ctx.is(CT_TERNARY);
 	advance(ctx);
@@ -1097,41 +1121,26 @@ fn Node* parse_builtin_expr(ContextScope scope)
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	advance(ctx);
-	bool had_error;
 
 	diagnostics::log_debug("builtin");
 
 	Token tok = ctx.current;
 	switch (tok.kind)
 	{
-		case IDENT:
 		case CONST_IDENT:
+			advance(ctx);
+			CompilerConstExpr* node = ctx.ast.alloc_node(CompilerConstExpr, { start.start, tok.end() });
+			node.name = ctx.ident(tok);
+			return node;
+		case IDENT:
 		case TYPE_IDENT:
-			break;
+			advance(ctx);
+			BuiltinExpr* node = ctx.ast.alloc_node(BuiltinExpr, { start.start, tok.end() });
+			node.name = ctx.ident(tok);
+			return node;
 		default:
 			diagnostics::error(ctx.context, tok.range(), "Expected identifier after '$$'");
-			had_error = true;
-			break;
-	}
-	advance(ctx);
-	Ident* name = ctx.ident(tok);
-
-	switch (tok.kind)
-	{
-		case CONST_IDENT:
-			{
-				CompilerConstExpr* node = ctx.ast.alloc_node(CompilerConstExpr, { start.start, tok.end() });
-				if (had_error) error_node(ctx, node);
-				node.name = name;
-				return node;
-			}
-		default:
-			{
-				BuiltinExpr* node = ctx.ast.alloc_node(BuiltinExpr, { start.start, tok.end() });
-				if (had_error) error_node(ctx, node);
-				node.name = name;
-				return node;
-			}
+			return ctx.ast.error(start);
 	}
 }
 
@@ -1139,7 +1148,7 @@ fn Node* parse_splat_expr(ContextScope scope)
 {
 	ParseContext* ctx = scope.ctx;
 	SplatExpr* node = ctx.ast.alloc_node(SplatExpr, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	expect(ctx, node, ELLIPSIS);
 
@@ -1153,7 +1162,7 @@ fn Node* parse_vasplat_expr(ContextScope scope)
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	VasplatExpr* node = ctx.ast.alloc_node(VasplatExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	expect(ctx, node, ELLIPSIS);
 	expect(ctx, node, CT_VAARG);
@@ -1173,7 +1182,7 @@ macro Node* @parse_keyword_call(ContextScope scope, $Type)
 {
 	ParseContext* ctx = scope.ctx;
 	$Type* node = ctx.ast.alloc_node($Type, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	advance(ctx);
 	expect(ctx, node, LPAREN);
 	node.inner_expr = parse_expr(scope);
@@ -1188,7 +1197,7 @@ fn Node* parse_lambda_expr(ContextScope scope)
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	LambdaExpr* node = ctx.ast.alloc_node(LambdaExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	node.visibility = LOCAL;
 	advance(ctx);
@@ -1216,7 +1225,7 @@ fn Node* parse_lambda_expr(ContextScope scope)
 		default:
 			diagnostics::error(ctx.context, ctx.current.range(), "Expected the beginning of a block or a shortbody");
 			error_node(ctx, node);
-			node.body = ctx.ast.error(ctx.current.range());
+			node.body = ctx.ast.error(ctx.missing_token_range());
 	}
 
 	return node;
@@ -1226,7 +1235,7 @@ fn Node* parse_generic_expr(ContextScope scope, Node* left) => @pool()
 {
 	ParseContext* ctx = scope.ctx;
 	GenericIdentExpr* node = ctx.ast.alloc_node(GenericIdentExpr, left.range);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	node.left = left;
 	expect(ctx, node, LBRACE);
 	List{Node*} exprs;
@@ -1270,14 +1279,14 @@ fn Node* parse_group_expr(ContextScope scope)
 		diagnostics::log_debug("parse_cast_expr");
 		Node* operand = ctx.is(LBRACE) ? parse_initializer_list_expr(scope) : parse_expr(scope, UNARY);
 
-		CastExpr* cast = ctx.ast.alloc_node(CastExpr, { start.start, ctx.peek(-1).end() });
+		CastExpr* cast = ctx.ast.alloc_node(CastExpr, { start.start, ctx.node_end() });
 		cast.inner = inner;
 		cast.operand = operand;
 		if (had_error) error_node(ctx, cast);
 		return cast;
 	}
 
-	GroupExpr* group = ctx.ast.alloc_node(GroupExpr, { start.start, ctx.peek(-1).end() });
+	GroupExpr* group = ctx.ast.alloc_node(GroupExpr, { start.start, ctx.node_end() });
 	if (had_error) error_node(ctx, group);
 	group.inner = inner;
 	return group;
@@ -1308,7 +1317,7 @@ fn Node* parse_designator_expr(ContextScope scope)
 					}
 
 					DesignatorExpr* node = ctx.ast.alloc_node(DesignatorExpr, start);
-					node.range.end = ctx.peek(-1).end();
+					node.range.end = ctx.node_end();
 
 					node.designator_kind = DesignatorKind.PERIOD;
 					node.path.set(path);
@@ -1340,7 +1349,7 @@ fn Node* parse_initializer_list_expr(ContextScope scope) => @pool()
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	InitializerListExpr* node = ctx.ast.alloc_node(InitializerListExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	expect(ctx, node, LBRACE);
 
@@ -1421,7 +1430,7 @@ fn Node* parse_initializer_list_expr(ContextScope scope) => @pool()
 						val = parse_expr(scope);
 					}
 					DesignatedInitializerExpr* des_init_node = ctx.ast.alloc_node(DesignatedInitializerExpr, path_token.range());
-					des_init_node.range.end = ctx.peek(-1).end();
+					des_init_node.range.end = ctx.node_end();
 
 					des_init_node.path = des_expr;
 					des_init_node.value = val;
@@ -1437,10 +1446,10 @@ fn Node* parse_initializer_list_expr(ContextScope scope) => @pool()
 		}
 
 		exprs.push(expr);
-		if (ctx.pos == pos_before) break;
+		if (ctx.pos == pos_before && !ctx.is(COMMA)) break;
 
 		if (consume(ctx, RBRACE)) break;
-		if (ctx.is(EOS) || ctx.is(RPAREN) || is_token_start_of_decl(ctx.current.kind) || starts_declaration(ctx)) break;
+		if (ctx.is(EOS) || ctx.is(RPAREN) || at_start_of_decl(ctx) || starts_declaration(ctx)) break;
 		expect(ctx, node, COMMA);
 		if (ctx.is(RBRACE))
 		{
@@ -1474,7 +1483,7 @@ fn Node* parse_access_expr(ContextScope scope, Node* left)
 	}
 
 	AccessExpr* node = ctx.ast.alloc_node(AccessExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	node.access_kind = access_kind;
 	node.left = left;
@@ -1533,9 +1542,10 @@ fn Node* parse_range_expr(ContextScope scope, Node* left, Range start)
 	ParseContext* ctx = scope.ctx;
 
 	DesignatorExpr* designator_node = ctx.ast.alloc_node(DesignatorExpr, start);
-	defer designator_node.range.end = ctx.peek(-1).end();
+	defer designator_node.range.end = ctx.node_end();
 
-	RangeExpr* range_node = ctx.ast.alloc_node(RangeExpr, ctx.current.range());
+	Location bracket_end = ctx.peek(-1).end();
+	RangeExpr* range_node = ctx.ast.alloc_node(RangeExpr, { bracket_end, bracket_end });
 
 	designator_node.path.set(left);
 	designator_node.data.range = range_node;
@@ -1577,7 +1587,7 @@ fn Node* parse_range_expr(ContextScope scope, Node* left, Range start)
 	}
 
 	expect(ctx, designator_node, RBRACKET);
-	range_node.range.end = ctx.peek(-1).end();
+	range_node.range.end = ctx.node_end();
 
 	switch (is_slice)
 	{
@@ -1621,7 +1631,7 @@ fn Node* parse_raise_suffix_expr(ContextScope scope, Node* left, Token left_toke
 	}
 	Range start = { left.range.start, ctx.current.end() };
 	OptionalExpr* node = ctx.ast.alloc_node(OptionalExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 	expect(ctx, node, BIT_NOT);
 	node.inner_expr = left;
 	return node;
@@ -1633,7 +1643,7 @@ fn Node* parse_ct_defined_expr(ContextScope scope) => @pool()
 	Range start = ctx.current.range();
 	advance(ctx);
 	CtDefinedExpr* node = ctx.ast.alloc_node(CtDefinedExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	expect(ctx, node, LPAREN);
 
@@ -1660,7 +1670,7 @@ fn Node* parse_ct_feature(ContextScope scope)
 	Range start = ctx.current.range();
 	advance(ctx);
 	CtFeatureExpr* node = ctx.ast.alloc_node(CtFeatureExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	expect(ctx, node, LPAREN);
 	List{Node*} exprs;
@@ -1680,13 +1690,26 @@ fn Node* parse_lengthof_expr(ContextScope scope) => @parse_keyword_call(scope, L
 
 fn Node* parse_ct_stringify_expr(ContextScope scope) => @parse_keyword_call(scope, CtStringifyExpr);
 
+fn Node* parse_ct_embed_expr(ContextScope scope)
+{
+	ParseContext* ctx = scope.ctx;
+	CtEmbedExpr* node = ctx.ast.alloc_node(CtEmbedExpr, ctx.current.range());
+	defer node.range.end = ctx.node_end();
+	advance(ctx);
+	expect(ctx, node, LPAREN);
+	node.path = parse_expr(scope);
+	if (consume(ctx, COMMA)) node.limit.set(parse_expr(scope));
+	expect(ctx, node, RPAREN);
+	return node;
+}
+
 fn Node* parse_vaarg_expr(ContextScope scope)
 {
 	ParseContext* ctx = scope.ctx;
 	Range start = ctx.current.range();
 	advance(ctx);
 	VaargExpr* node = ctx.ast.alloc_node(VaargExpr, start);
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	if (consume(ctx, DOT))
 	{

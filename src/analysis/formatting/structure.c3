@@ -210,7 +210,7 @@ fn void wrap_list(SyntaxTagger* tagger, Node* group, NodeArray items, TokenKind 
 {
 	if (!items.len) return;
 	sz[] starts = alloc::new_array(tmem, sz, items.len);
-	foreach (idx, item : items) starts[idx] = tagger.index_at(item.range.start);
+	foreach (idx, item : items) starts[idx] = tagger.index_at(cursor::header_start(item));
 	wrap_items(tagger, group, starts, tagger.index_at(items[^1].range.end), closer, fills);
 }
 
@@ -241,8 +241,7 @@ fn void wrap_items(SyntaxTagger* tagger, Node* group, sz[] starts, sz after, Tok
 fn void tag_alignable(SyntaxTagger* tagger, Node* node, VarDecl* decl) @local
 {
 	Token[] tokens = tagger.lexer.tokens.array_view();
-	sz first = tagger.index_at(node.range.start);
-	if (try contract = decl.contract.get()) first = tagger.index_at(contract.range.end);
+	sz first = tagger.index_at(cursor::header_start(node));
 	sz last = tagger.index_at(node.range.end);
 	if (first >= tokens.len || last == 0 || last > tokens.len) return;
 	tagger.syntax.at(last - 1).align.end = true;
@@ -337,15 +336,6 @@ fn sz tag_ct_header_colon(SyntaxTagger* tagger, sz index) @local
 	return index;
 }
 
-<*
- Index of the first token of `node` after its contract.
-*>
-fn sz header_start(SyntaxTagger* tagger, Node* node, NullableNode contract) @local
-{
-	if (try doc = contract.get()) return tagger.index_at(doc.range.end);
-	return tagger.index_at(node.range.start);
-}
-
 fn ChildVisitResult tag_syntax(Node* node, Node* parent, void* data) @local
 {
 	SyntaxTagger* tagger = data;
@@ -406,10 +396,10 @@ fn ChildVisitResult tag_syntax(Node* node, Node* parent, void* data) @local
 		case FAULTDEF_DECL:
 			NodeArray faults = node.as(FaultdefDecl).faults;
 			if (!faults.len) break;
-			sz open = tagger.index_at(faults[0].range.start) - 1;
+			sz open = tagger.index_at(cursor::header_start(faults[0])) - 1;
 			if (!tagger.is(open, LBRACE))
 			{
-				foreach (item : faults) tagger.wrap_before(tagger.index_at(item.range.start), node, LIST, 1);
+				foreach (item : faults) tagger.wrap_before(tagger.index_at(cursor::header_start(item)), node, LIST, 1);
 				break;
 			}
 			tagger.syntax.at(open).role = INIT_OPEN;
@@ -509,11 +499,11 @@ fn ChildVisitResult tag_syntax(Node* node, Node* parent, void* data) @local
 		case FOREACH_STMT:
 			tagger.tag(tagger.index_at(node.as(ForeachStmt).variable.range.end), COLON, FOREACH_COLON);
 		case STRUCT_DECL:
-			tag_type_header(tagger, header_start(tagger, node, node.as(StructDecl).contract), TYPE_BODY_OPEN);
+			tag_type_header(tagger, tagger.index_at(cursor::header_start(node)), TYPE_BODY_OPEN);
 		case INTERFACE_DECL:
-			tag_type_header(tagger, header_start(tagger, node, node.as(InterfaceDecl).contract), TYPE_BODY_OPEN);
+			tag_type_header(tagger, tagger.index_at(cursor::header_start(node)), TYPE_BODY_OPEN);
 		case ENUM_DECL:
-			tag_type_header(tagger, header_start(tagger, node, node.as(EnumDecl).contract), ENUM_BODY_OPEN);
+			tag_type_header(tagger, tagger.index_at(cursor::header_start(node)), ENUM_BODY_OPEN);
 		default:
 			break;
 	}

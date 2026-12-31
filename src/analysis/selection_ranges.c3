@@ -19,9 +19,11 @@ fn SelectionRange[]? get_selection_ranges(LspProject* project, Uri uri, LspPosit
 		Range outer_range;
 		foreach (enclosing : query::ancestors_of(sf, node))
 		{
-			if (outer && (enclosing.range == outer_range || !outer_range.contains_range(enclosing.range))) continue;
-			outer = alloc::new(tmem, SelectionRange, { analysis::to_lsp_range(enclosing.range), outer });
-			outer_range = enclosing.range;
+			Range range = sf.lexer.written_range(enclosing.range);
+			if (!range.touches(loc)) range = enclosing.range;
+			if (outer && (range == outer_range || !outer_range.contains_range(range))) continue;
+			outer = alloc::new(tmem, SelectionRange, { analysis::to_lsp_range(range), outer });
+			outer_range = range;
 		}
 		// A literal run keeps no node per element: the element is its token.
 		if (node.kind == INITIALIZER_LIST_EXPR && node.as(InitializerListExpr).is_literal_run())

@@ -39,7 +39,7 @@ fn NodeArray parse_parameter_list(ContextScope scope) => @pool()
 			case RBRACE:
 				break;
 			default:
-				if (is_token_start_of_decl(ctx.current.kind) && !check_if_typed_parameter(ctx))
+				if (at_start_of_decl(ctx) && !check_if_typed_parameter(ctx))
 				{
 					break;
 				}
@@ -100,16 +100,14 @@ fn void parse_macro_params(ContextScope scope, Node* macro_node)
 
 	if (consume(ctx, EOS))
 	{
-		Token at_tok = ctx.current;
-		expect(ctx, mac, AT_IDENT);
-
-		BodyParamDecl* body_param_node = ctx.ast.alloc_node(BodyParamDecl, at_tok.range());
-		if (at_tok.kind == AT_IDENT) body_param_node.name.set(ctx.ident(at_tok));
+		BodyParamDecl* body_param_node = ctx.ast.alloc_node(BodyParamDecl, ctx.is(AT_IDENT) ? ctx.current.range() : ctx.missing_token_range());
+		Token name = expect(ctx, mac, AT_IDENT);
+		if (name.kind == AT_IDENT) body_param_node.name.set(ctx.ident(name));
 
 		if (ctx.is(LPAREN))
 		{
 			body_param_node.params = parse_parameter_list(scope);
-			body_param_node.range.end = ctx.peek(-1).end();
+			body_param_node.range.end = ctx.node_end();
 		}
 
 		mac.body_params.set(body_param_node);
@@ -148,31 +146,19 @@ fn Node* parse_contract_param(ContextScope scope)
 {
 	ParseContext* ctx = scope.ctx;
 	ContractParam* node = ctx.ast.alloc_node(ContractParam, ctx.current.range());
-	defer node.range.end = ctx.peek(-1).end();
+	defer node.range.end = ctx.node_end();
 
 	if (consume(ctx, LBRACKET))
 	{
 		node.by_ref = consume(ctx, AMP);
 
-		String modifier_name = ctx.current.value();
-		switch (modifier_name)
+		InOutModifier? modifier = InOutModifier::lookup_field(name, ctx.current.value());
+		if (catch modifier)
 		{
-			case "in":
-				node.modifier = IN;
-			case "inout":
-				node.modifier = INOUT;
-			case "out":
-				node.modifier = OUT;
-			case "own":
-				node.modifier = OWN;
-			case "drop":
-				node.modifier = DROP;
-			case "init":
-				node.modifier = INIT;
-			default:
-				diagnostics::error(ctx.context, ctx.current.range(), "Expected 'in', 'out', 'inout', 'own', 'drop', or 'init'");
-				node.flags.has_error = true;
+			diagnostics::error(ctx.context, ctx.current.range(), "Expected 'in', 'out', 'inout', 'own', 'drop', or 'init'");
+			node.flags.has_error = true;
 		}
+		node.modifier = modifier ?? ANY;
 
 		advance(ctx);
 
@@ -258,7 +244,7 @@ fn NodeArray parse_arg_list(ContextScope scope) => @pool()
 			named.name = ctx.ident(ctx.current);
 			advance(ctx, 2);
 			named.value = parse_expr(scope.with_only_flags({ .type_as_expression }));
-			named.range.end = ctx.peek(-1).end();
+			named.range.end = ctx.node_end();
 			expr = named;
 		}
 		else
@@ -277,7 +263,7 @@ fn NodeArray parse_arg_list(ContextScope scope) => @pool()
 
 				eval_named.name = inner;
 				eval_named.value = parse_expr(scope);
-				eval_named.range.end = ctx.peek(-1).end();
+				eval_named.range.end = ctx.node_end();
 			}
 		}
 
@@ -302,15 +288,8 @@ fn NodeArray parse_arg_list(ContextScope scope) => @pool()
 fn Node* parse_short_body(ContextScope scope, bool is_regular)
 {
 	ParseContext* ctx = scope.ctx;
-	Range pos = ctx.current.range();
-
 	Node* expr = parse_expr(scope);
 	Node* stmt = null;
-
-	Range full_range = {
-		.start = pos.start,
-		.end = expr ? expr.range.end : ctx.peek(-1).end()
-	};
 
 	bool is_macro_call = expr.kind == CALL_EXPR && @ok(expr.as(CallExpr).macro_body_expr.get());
 
@@ -318,7 +297,7 @@ fn Node* parse_short_body(ContextScope scope, bool is_regular)
 	{
 		case true:
 			{
-				ExprStmt* ex_stmt = ctx.ast.alloc_node(ExprStmt, full_range);
+				ExprStmt* ex_stmt = ctx.ast.alloc_node(ExprStmt, expr.range);
 				ex_stmt.expr_stmt = expr;
 				stmt = ex_stmt;
 
@@ -327,13 +306,13 @@ fn Node* parse_short_body(ContextScope scope, bool is_regular)
 			}
 		case false:
 			{
-				ReturnStmt* ret = ctx.ast.alloc_node(ReturnStmt, full_range);
+				ReturnStmt* ret = ctx.ast.alloc_node(ReturnStmt, expr.range);
 				ret.expr.set(expr);
 				stmt = ret;
 			}
 	}
 
-	CompoundStmt* node_comp = ctx.ast.alloc_node(CompoundStmt, full_range);
+	CompoundStmt* node_comp = ctx.ast.alloc_node(CompoundStmt, expr.range);
 	node_comp.statements = alloc::alloc_array(ctx.allocator, Node*, 1);
 	node_comp.statements[0] = stmt;
 

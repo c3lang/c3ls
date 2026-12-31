@@ -470,6 +470,36 @@ macro String[] labels_at(String marked)
 	return labels.array_view();
 }
 
+struct ElementCase
+{
+	String code;
+	String offered;
+	String left_out;
+}
+
+fn void initializer_elements_are_all_values_or_all_fields()
+{
+	String source = "module t;\nenum Kind { ONE }\nstruct Cursor { Kind state; int other; }\nstruct Pair { int left, right; Kind kind; }\nfn void take(Cursor cursor) {}\nfn void f(Kind[] kinds)\n{\n\tKind known;\n\t%s\n}\n";
+	ElementCase[*] cases = {
+		{ "Cursor made = { | };", "state other ONE known", "" },
+		{ "Cursor made = { ON| };", "ONE", "state" },
+		{ "Cursor made = { kno| };", "known", "" },
+		{ "Cursor made = { ONE, | };", "known", "state other ONE" },
+		{ "Cursor made = { kinds[0], | };", "known", "state other ONE" },
+		{ "Cursor made = { .state = ONE, | };", "other", "state known" },
+		{ "Cursor made = { | , .other = 1 };", "state", "known" },
+		{ "Pair pair = { 1, 2, | };", "ONE known", "kind left" },
+		{ "Kind[2] pair = { ONE, | };", "ONE known", "" },
+		{ "take({ | });", "state other ONE known", "cursor:" },
+	};
+	foreach (entry : cases)
+	{
+		String[] labels = labels_at(string::tformat(source, entry.code));
+		foreach (label : entry.offered.tsplit(" ")) assert(array::contains(labels, label), "`%s` lacks %s", entry.code, label);
+		foreach (label : entry.left_out.tsplit(" ", skip_empty: true)) assert(!array::contains(labels, label), "`%s` offers %s", entry.code, label);
+	}
+}
+
 fn void number_literal_offers_nothing()
 {
 	String source = "module t;\nconst EXP10 = 1;\nfn void exp10() {}\nfn void f()\n{\n\tint a = %s|\n}\n";
@@ -483,7 +513,7 @@ fn void number_literal_offers_nothing()
 
 fn void float_literal_offers_its_methods()
 {
-	String source = "module t;\nfn double double.twice(self) => self * 2;\nfn void f()\n{\n\tdouble a = %s|\n}\n";
+	String source = "module t;\nfn double double.twice(self) => self * 2;\nfn float float.twice(self) => self * 2;\nfn void f()\n{\n\tdouble a = %s|\n}\n";
 	foreach (String base : { "1e3.", "1f.", "1.5.", "1.5.tw" })
 	{
 		String[] labels = labels_at(string::tformat(source, base));

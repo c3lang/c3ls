@@ -177,8 +177,7 @@ fn String node_text(AnalyzerContext* ctx, Node* node)
 	Token[] tokens = sf.lexer.tokens.array_view();
 	sz first = sf.lexer.first_token_at(node.range.start);
 	if (first >= tokens.len) return cursor::spelling(node);
-	sz last = first;
-	while (last + 1 < tokens.len && tokens[last + 1].start.before(node.range.end)) last++;
+	sz last = max(first, sf.lexer.last_token_before(node.range.end));
 	return formatting::format_tokens_range(tmem, sf.content, tokens, first, last, formatting::SNIPPET_CONFIG, true, formatting::node_syntax(tmem, sf, node, first, last), keep_lines: true).trim();
 }
 
@@ -193,11 +192,9 @@ fn String text(AnalyzerContext* ctx, Node* decl, bool single_line = false)
 	if (catch sf) return "";
 	Token[] tokens = sf.lexer.tokens.array_view();
 
-	Location start = decl.range.start;
-	if (try contract = cursor::contract(decl) && start.before(contract.range.end)) start = contract.range.end;
-	sz first = sf.lexer.first_token_at(start);
+	sz first = sf.lexer.first_token_at(cursor::header_start(decl));
 	if (first >= tokens.len) return "";
-	sz last = last_header_token(tokens, first, decl);
+	sz last = last_header_token(&sf.lexer, first, decl);
 	while (last > first && (tokens[last].kind == EOS || tokens[last].kind == IMPLIES)) last--;
 	if (last < first) return "";
 
@@ -245,10 +242,12 @@ const TEXT_MAX_LEN = 512;
 
 <*
  Index of the last token before the body of `decl`, or of its last token when it has no body.
+ @param [&in] lexer
  @param [&in] decl
 *>
-fn sz last_header_token(Token[] tokens, sz first, Node* decl) @local
+fn sz last_header_token(Lexer* lexer, sz first, Node* decl) @local
 {
+	Token[] tokens = lexer.tokens.array_view();
 	Location end = decl.range.end;
 	switch (decl.kind)
 	{
@@ -285,7 +284,5 @@ fn sz last_header_token(Token[] tokens, sz first, Node* decl) @local
 		default:
 			break;
 	}
-	sz last = first;
-	while (last + 1 < tokens.len && tokens[last + 1].start.before(end)) last++;
-	return last;
+	return max(first, lexer.last_token_before(end));
 }

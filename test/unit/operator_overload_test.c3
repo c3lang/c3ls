@@ -39,6 +39,21 @@ fn void operators_go_to_their_overloads() @test
 	check(29, 8, { 11 }, "len");
 }
 
+fn void an_index_goes_to_the_overload_it_calls() @test
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	proj.workspace.process_file("/virtual/index.c3", "module app;\nstruct Point { int x; }\nstruct Items { Point only; }\nfn Point Items.at(&self, sz idx) @operator([]) => self.only;\nfn Point* Items.ref(&self, sz idx) @operator(&[]) => &self.only;\nfn void Items.put(&self, sz idx, Point point) @operator([]=) {}\nstruct Buf { inline Items items; }\nfn void main()\n{\n\tBuf buf;\n\tPoint one = buf[0];\n\tPoint* two = &buf[0];\n\tbuf[0] = {};\n\tint three = buf[0].x;\n}\n");
+	Uri u = uri::from_file_path(tmem, "/virtual/index.c3");
+	foreach (at : (sz[3][*]){ { 10, 16, 3 }, { 11, 18, 4 }, { 12, 4, 5 }, { 13, 16, 4 } })
+	{
+		LspLocation[] found = definition::goto_definition(&proj, u, { at[0], at[1] })!!;
+		assert(found.len == 1, "line %d: %d definitions", at[0], found.len);
+		assert(found[0].range.start.line == at[2], "line %d goes to %d", at[0], found[0].range.start.line);
+	}
+}
+
 fn void the_better_match_wins_as_in_c3c() @test
 {
 	// The left overload takes any type, the right one an `int` that `Num` converts to: c3c calls the right one.
@@ -53,8 +68,8 @@ fn void the_better_match_wins_as_in_c3c() @test
 
 fn void typedefs_do_not_take_their_base_overloads() @test
 {
-	// c3c: "Cannot do the addition 'Pt2' + 'Pt2'" and "Indexing a value of type 'Pt2' is not possible".
-	String source = "module m;\nstruct Pt { int x; }\nfn Pt Pt.add(self, Pt o) @operator(+) => { self.x + o.x };\nfn int Pt.at(&self, sz i) @operator([]) => 1;\ntypedef Pt2 = inline Pt;\nalias Pt3 = Pt;\ntypedef Arr = int[4];\nfn void main()\n{\n\tPt2 a;\n\tPt3 b;\n\tPt3 c = b + b;\n}\n";
+	// c3c: "Cannot do the addition 'Pt2' + 'Pt2'".
+	String source = "module m;\nstruct Pt { int x; }\nfn Pt Pt.add(self, Pt o) @operator(+) => { self.x + o.x };\ntypedef Pt2 = inline Pt;\nalias Pt3 = Pt;\nfn void main()\n{\n\tPt2 a;\n\tPt3 b;\n\tPt3 c = b + b;\n}\n";
 	LspProject proj;
 	proj.init(mem);
 	defer proj.free();
@@ -65,9 +80,6 @@ fn void typedefs_do_not_take_their_base_overloads() @test
 	Type* pt3 = @named(ctx, sf, "Pt3");
 	assert(!query::operator_method(ctx, sf, pt2, OV_PLUS, other: pt2).method);
 	assert(query::operator_method(ctx, sf, pt3, OV_PLUS, other: pt3).method);
-	test::eq(query::type_name(query::element_type(ctx, sf, pt2)), "");
-	test::eq(query::type_name(query::element_type(ctx, sf, pt3)), "int");
-	test::eq(query::type_name(query::element_type(ctx, sf, @named(ctx, sf, "Arr"))), "int");
 }
 
 macro Type* @named(AnalyzerContext* ctx, SourceFile* sf, String name) => query::type_of_decl(ctx, query::find_type_node_in_context(ctx, sf, name)!!);

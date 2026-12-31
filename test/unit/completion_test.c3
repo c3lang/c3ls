@@ -3320,6 +3320,37 @@ fn void untyped_macro_argument_has_the_type_where_it_is_expanded() @test
 	}
 }
 
+fn void only_an_expression_argument_takes_the_type_of_its_use() @test
+{
+	// c3c reads `RED` as a `Color` in the first call only.
+	foreach (idx, call : (String[]){ "@code(RED)", "value(RED)", "constant(RED)" })
+	{
+		String head = "module app;\nenum Color { RED }\nmacro @code(#arg) { Color out = #arg; }\nmacro value(arg) { Color out = arg; }\nmacro constant($arg) { Color out = $arg; }\nfn void main()\n{\n\t";
+		LspProject proj;
+		proj.init(mem);
+		defer proj.free();
+		proj.workspace.process_file("/virtual/use.c3", string::tformat("%s%s;\n}\n", head, call));
+		Uri u = uri::from_file_path(tmem, "/virtual/use.c3");
+		String text = hover::hover(&proj, u, { .line = 7, .character = 2 + call.rindex_of("RED")!! }) ?? "";
+		assert(text.contains("RED") == (idx == 0), "%s: '%s'", call, text);
+	}
+}
+
+fn void completing_an_argument_the_macro_branches_on_ends() @test
+{
+	foreach (call : (String[]){ "skip(&re", "@skip(&re", "count(-RE", "@skip(re.x, -RE", "skip(skip(&re" })
+	{
+		String source = string::tformat("module app;\nmacro skip(arg, other = 1) { $if $Typeof(arg) == int: int out = arg; $else return other; $endif }\nmacro @skip(#arg, #other = 1) { $if $Typeof(#arg) == int: int out = #arg; $endif $if $Typeof(#other) == int: int out = #other; $endif }\nmacro count($arg) { $if $arg == 1: int out = $arg; $endif }\nfn void main()\n{\n\t%s", call);
+		LspProject proj;
+		proj.init(mem);
+		defer proj.free();
+		proj.workspace.process_file("/virtual/ends.c3", source);
+		Uri u = uri::from_file_path(tmem, "/virtual/ends.c3");
+		(void)completion::resolve(&proj, u, { .line = 6, .character = 1 + call.len });
+		(void)hover::hover(&proj, u, { .line = 6, .character = call.len });
+	}
+}
+
 fn void test_import_attribute_completion_excludes_private()
 {
 	LspProject proj;
@@ -3520,5 +3551,23 @@ fn void call_gets_a_semicolon_only_where_the_line_has_none() @test
 			assert(item.insertText.ends_with(";") == (i != 1), "%s: %s", line, item.insertText);
 		}
 		assert(found, "%s", line);
+	}
+}
+
+fn void an_operand_missing_at_the_end_of_the_file_is_completed() @test
+{
+	foreach (code : (String[]){ "total = |", "total = \n|", "assert(1 == |", "*(&total) = |" })
+	{
+		MarkedSource source = marked_source_fixture::parse(string::tformat("module t;\nint total;\nfn void f()\n{\n\t%s", code));
+		LspProject proj;
+		proj.init(mem);
+		defer proj.free();
+		proj.workspace.process_file("/virtual/cut.c3", source.text);
+		bool found;
+		foreach (item : completion::resolve(&proj, uri::from_file_path(tmem, "/virtual/cut.c3"), source.at, { .triggerKind = INVOKED })!!)
+		{
+			if (item.label == "total") found = true;
+		}
+		assert(found, "%s", code);
 	}
 }

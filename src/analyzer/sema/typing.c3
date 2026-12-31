@@ -61,6 +61,61 @@ fn GenericBinding binding_of(AnalyzerContext* context, Type* type)
 }
 
 <*
+ The generic arguments of `owner`, bound to the parameter names `member` uses. A method can name them differently than
+ its type, when it is declared on an alias with its own parameters.
+ @param [&in] member
+ @param [&in] owner
+*>
+fn GenericBinding member_binding_of(AnalyzerContext* context, Node* member, Type* owner)
+{
+	Node*? receiver = receiver_type_expr(member);
+	if (catch receiver) return binding_of(context, owner);
+	Type* target = canonical(context, owner);
+	if (!target || (target.kind == TYPE_NAMED && !target.args.len)) return {};
+	foreach (declared : possible_types(context, resolve_in_place(context, receiver)))
+	{
+		if (!receiver_fits(context, declared, target, any_element: true)) continue;
+		List{Type*} params;
+		List{Type*} args;
+		params.tinit();
+		args.tinit();
+		bind_params(context, declared, target, &params, &args);
+		return { params.array_view(), args.array_view() };
+	}
+	return {};
+}
+
+<*
+ Matches `pattern` against `type`, and collects each generic parameter with its argument.
+ @param [&inout] params
+ @param [&inout] args
+*>
+fn void bind_params(AnalyzerContext* context, Type* pattern, Type* type, List{Type*}* params, List{Type*}* args) @local
+{
+	pattern = canonical(context, pattern);
+	if (!pattern || !type) return;
+	if (pattern.kind == TYPE_GENERIC_PARAM)
+	{
+		if (params.contains(pattern)) return;
+		params.push(pattern);
+		args.push(type);
+		return;
+	}
+	type = canonical(context, type);
+	if (!type || pattern.kind != type.kind) return;
+	if (pattern.kind != TYPE_NAMED) bind_params(context, pattern.inner, type.inner, params, args);
+	foreach (idx, arg : pattern.args)
+	{
+		if (idx < type.args.len) bind_params(context, arg, type.args[idx], params, args);
+	}
+}
+
+<*
+ `len` in the form `Type` stores it.
+*>
+fn String len_text(sz len) => string::tformat("%d", len);
+
+<*
  `type` with the parameters of `binding` replaced by their arguments; null when it is built on an unknown one.
 *>
 fn Type* substitute(AnalyzerContext* context, Type* type, GenericBinding binding)
@@ -149,6 +204,7 @@ fn Type* resolve(AnalyzerContext* context, SourceFile* sf, Node* node, Location 
 	TypeExpr* te = node.as(TypeExpr);
 	if (loc.line < 0) loc = node.range.start;
 	Type* shape = resolve_shape(context, sf, te, loc);
+	if (te.type_kind == TYPE_IDENTIFIER && context.expansion && context.expansion.covers(sf, loc)) shape = in_use(context, shape);
 	return shape && te.optional ? context.lookup.optional_of(shape) : shape;
 }
 
@@ -182,6 +238,11 @@ fn Type* resolve_shape(AnalyzerContext* context, SourceFile* sf, TypeExpr* te, L
 				// A compile-time type parameter, `$Type`, belongs to the macro declaring it.
 				if (name.text.starts_with("$") && sf)
 				{
+					if (context.expansion && context.expansion.covers(sf, loc))
+					{
+						CtEvaluator evaluator = { .context = context, .sf = sf };
+						return evaluator.variable(name.text, loc).named_type() ?? null;
+					}
 					if (try owner = enclosing_top_level(sf, loc)) return lookup.generic_param(qualified_name(context, owner), name.text);
 				}
 			}
@@ -268,14 +329,14 @@ fn Node*? decl_of(AnalyzerContext* context, Type* type, SourceFile* sf = null, L
 }
 
 <*
- Types the alias or typedef `type` stands for, generic arguments bound. For a ternary, the chosen type is
- first, then any other possible one.
+ Types the alias or typedef `type` stands for at `loc` of `sf`, generic arguments bound. For a ternary, the
+ chosen type is first, then any other possible one.
 *>
-fn List{Type*} alias_target_types(AnalyzerContext* context, Type* type)
+fn List{Type*} alias_target_types(AnalyzerContext* context, Type* type, SourceFile* sf = null, Location loc = { -1, -1 })
 {
 	List{Type*} out;
 	out.tinit(2);
-	Node*? decl = decl_of(context, type);
+	Node*? decl = decl_of(context, type, sf, loc);
 	if (catch decl) return out;
 	GenericBinding binding = binding_of(context, type);
 	switch (decl.kind)
@@ -316,31 +377,33 @@ fn List{Type*} alias_target_types(AnalyzerContext* context, Type* type)
 fn Type* alias_target(AnalyzerContext* context, Node* target, GenericBinding binding, bool* varies) @local
 {
 	if (target.kind == TYPE_EXPR) return substitute(context, resolve_in_place(context, target), binding);
-	CtEvaluator eval = { .context = context, .sf = source_file::file_of(context, target) ?? null, .binding = binding, .varies = varies };
-	return substitute(context, eval.value(target).named_type() ?? null, binding);
+	Expansion use = new_expansion(target, binding);
+	use.varies = varies;
+	use.@follow(context) { return ct_value(context, source_file::file_of(context, target) ?? null, target).named_type() ?? null; };
+	return null;
 }
 
 <*
  What the typedef or alias `type` stands for, one step; with `inline_only`, typedefs that are not inline
  are not followed. Null when `type` is no such type.
 *>
-fn Type* aliased(AnalyzerContext* context, Type* type, bool inline_only = false)
+fn Type* aliased(AnalyzerContext* context, Type* type, bool inline_only = false, SourceFile* sf = null, Location loc = { -1, -1 })
 {
 	if (!type) return null;
 	if (type.kind == TYPE_STRING) return context.lookup.slice_of(context.lookup.builtin(CHAR));
 	if (type.kind != TYPE_NAMED) return null;
-	Node*? decl = decl_of(context, type);
+	Node*? decl = decl_of(context, type, sf, loc);
 	if (catch decl) return null;
 	if (decl.kind != TYPEDEF_DECL && decl.kind != ALIAS_DECL) return null;
 	if (inline_only && decl.kind == TYPEDEF_DECL && !decl.as(TypedefDecl).is_inline) return null;
-	List{Type*} targets = alias_target_types(context, type);
+	List{Type*} targets = alias_target_types(context, type, sf, loc);
 	return targets.len() ? targets[0] : null;
 }
 
 <*
  Whether `type` is declared by an alias.
 *>
-fn bool is_alias(AnalyzerContext* context, Type* type) => (decl_of(context, type).kind ?? NodeKind.ERROR) == ALIAS_DECL;
+fn bool is_alias(AnalyzerContext* context, Type* type, SourceFile* sf = null, Location loc = { -1, -1 }) => (decl_of(context, type, sf, loc).kind ?? NodeKind.ERROR) == ALIAS_DECL;
 
 <*
  How many typedefs and aliases deep a type is followed, so that an
@@ -363,32 +426,32 @@ fn Type* canonical(AnalyzerContext* context, Type* type)
 <*
  Types a value of `type` can have, aliases followed, also behind a pointer. The target's own choice is first.
 *>
-fn List{Type*} possible_types(AnalyzerContext* context, Type* type)
+fn List{Type*} possible_types(AnalyzerContext* context, Type* type, SourceFile* sf = null, Location loc = { -1, -1 })
 {
 	List{Type*} out;
 	out.tinit();
-	foreach (each : expand_aliases(context, value_type(type)))
+	foreach (each : expand_aliases(context, value_type(type), sf, loc))
 	{
 		if (each.kind != TYPE_POINTER)
 		{
 			out.push(each);
 			continue;
 		}
-		foreach (inner : expand_aliases(context, each.inner)) out.push(context.lookup.pointer_to(inner));
+		foreach (inner : expand_aliases(context, each.inner, sf, loc)) out.push(context.lookup.pointer_to(inner));
 	}
 	return out;
 }
 
 <*
- Types `type` stands for, aliases followed.
+ Types `type` stands for at `loc` of `sf`, aliases followed.
 *>
-fn List{Type*} expand_aliases(AnalyzerContext* context, Type* type) @local
+fn List{Type*} expand_aliases(AnalyzerContext* context, Type* type, SourceFile* sf = null, Location loc = { -1, -1 })
 {
 	List{Type*} out;
 	out.tinit();
 	List{Type*} followed;
 	followed.tinit();
-	if (type) add_unaliased(context, type, &out, &followed);
+	if (type) add_unaliased(context, sf, loc, type, &out, &followed);
 	return out;
 }
 
@@ -398,18 +461,18 @@ fn List{Type*} expand_aliases(AnalyzerContext* context, Type* type) @local
  @param [&inout] out
  @param [&inout] followed
 *>
-fn void add_unaliased(AnalyzerContext* context, Type* type, List{Type*}* out, List{Type*}* followed) @local
+fn void add_unaliased(AnalyzerContext* context, SourceFile* sf, Location loc, Type* type, List{Type*}* out, List{Type*}* followed) @local
 {
 	if (out.contains(type) || followed.contains(type)) return;
 	List{Type*} targets;
-	if (followed.len() < MAX_ALIAS_DEPTH && is_alias(context, type)) targets = alias_target_types(context, type);
+	if (followed.len() < MAX_ALIAS_DEPTH && is_alias(context, type, sf, loc)) targets = alias_target_types(context, type, sf, loc);
 	if (!targets.len())
 	{
 		out.push(type);
 		return;
 	}
 	followed.push(type);
-	foreach (target : targets) add_unaliased(context, target, out, followed);
+	foreach (target : targets) add_unaliased(context, sf, loc, target, out, followed);
 }
 
 <*
@@ -453,17 +516,58 @@ fn bool may_be_equal(String first, String second) @local
 }
 
 <*
- `type` through its aliases and typedefs: the type it is built on.
+ `type` through its aliases, typedefs and the type backing a constdef: the type it is built on.
 *>
 fn Type* flatten(AnalyzerContext* context, Type* type)
 {
 	for (int depth = 0; depth < MAX_ALIAS_DEPTH && type; depth++)
 	{
 		Type* next = aliased(context, type);
+		if (!next && is_constdef(context, type)) next = resolve_in_place(context, decl_of(context, type).as(EnumDecl).backing_type.get() ?? null);
 		if (!next) return type;
 		type = next;
 	}
 	return type;
+}
+
+<*
+ Type of the `inline` member of the struct `decl`, or null. `type` provides the generic arguments.
+*>
+fn Type* inline_member_type(AnalyzerContext* context, Node* decl, Type* type)
+{
+	foreach (field : decl.as(StructDecl).fields)
+	{
+		if (!field || field.kind != VAR_DECL || !field.as(VarDecl).var_flags.is_inline) continue;
+		return substitute(context, resolve_in_place(context, field.as(VarDecl).type.get() ?? null), binding_of(context, type));
+	}
+	return null;
+}
+
+<*
+ The type `type` embeds with `inline`: the base type of a typedef or constdef, or the member of a struct. Null when there
+ is none.
+*>
+fn Type* parent_type(AnalyzerContext* context, Type* type)
+{
+	if (Type* base = aliased(context, type, inline_only: true)) return base;
+	Node*? decl = decl_of(context, type);
+	if (catch decl) return null;
+	switch (decl.kind)
+	{
+		case ENUM_DECL: return decl.as(EnumDecl).is_inline_backing ? resolve_in_place(context, decl.as(EnumDecl).backing_type.get() ?? null) : null;
+		case STRUCT_DECL: return inline_member_type(context, decl, type);
+		default: return null;
+	}
+}
+
+<*
+ Whether `type` is a `constdef` or an alias of one.
+*>
+fn bool is_constdef(AnalyzerContext* context, Type* type)
+{
+	Node*? decl = decl_of(context, canonical(context, value_type(type)));
+	if (catch decl) return false;
+	return decl.kind == ENUM_DECL && decl.as(EnumDecl).is_constdef;
 }
 
 <*

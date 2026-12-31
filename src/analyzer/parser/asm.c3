@@ -42,8 +42,8 @@ fn Node* parse_asm_block_stmt(ContextScope scope)
 }
 
 <*
- asm_attributes ::= ('@pure' | '@align')*
- Each appears at most once; before a block, '{' must follow them.
+ asm_attributes ::= ('@pure' | '@align' | '@clobber' '(' register (',' register)* ')')*
+ `@pure` and `@align` appear at most once; before a block, '{' must follow them.
  @param [&inout] ctx
 *>
 fn void parse_asm_attributes(ParseContext* ctx, bool before_block) @local
@@ -53,18 +53,32 @@ fn void parse_asm_attributes(ParseContext* ctx, bool before_block) @local
 	while (ctx.is(AT_IDENT))
 	{
 		Token tok = ctx.current;
-		switch (AttributeKind::lookup_field(str, tok.value()) ?? AttributeKind.NONE)
+		advance(ctx);
+		switch (tok.value())
 		{
-			case PURE:
+			case "@pure":
 				if (pure) diagnostics::error(ctx.context, tok.range(), "'@pure' should only appear once.");
 				pure = true;
-			case ALIGN:
+			case "@align":
 				if (aligned) diagnostics::error(ctx.context, tok.range(), "'@align' should only appear once.");
 				aligned = true;
+			case "@clobber":
+				if (!consume(ctx, LPAREN))
+				{
+					diagnostics::error(ctx.context, ctx.current.range(), "Expected a list of registers, like '($foo, $bar)'.");
+					break;
+				}
+				do
+				{
+					if (consume(ctx, CT_IDENT) || consume(ctx, CT_CONST_IDENT)) continue;
+					diagnostics::error(ctx.context, ctx.current.range(), "Expected a valid register name.");
+					skip_until(ctx, { COMMA, RPAREN, EOS });
+				}
+				while (consume(ctx, COMMA));
+				if (!consume(ctx, RPAREN)) diagnostics::error(ctx.context, ctx.current.range(), "Expected ')' after the registers.");
 			default:
-				diagnostics::error(ctx.context, tok.range(), "Only '@pure' and '@align' attributes are allowed.");
+				diagnostics::error(ctx.context, tok.range(), "Only '@pure', '@align' and '@clobber' attributes are allowed.");
 		}
-		advance(ctx);
 		if (before_block && !ctx.is(AT_IDENT) && !ctx.is(LBRACE))
 		{
 			diagnostics::error(ctx.context, ctx.current.range(), "Expected '{' after the attribute.");

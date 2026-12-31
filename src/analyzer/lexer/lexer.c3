@@ -82,6 +82,16 @@ fn sz Lexer.first_token_at(&self, Location loc)
 }
 
 <*
+ Index of the last token starting before `loc`, not counting the end of file token.
+*>
+fn sz Lexer.last_token_before(&self, Location loc) => min(self.first_token_at(loc), self.tokens.len() - 1) - 1;
+
+<*
+ `range` cut at its last token. The range of an unfinished node extends past it.
+*>
+fn Range Lexer.written_range(&self, Range range) => { range.start, self.tokens[self.last_token_before(range.end)].end() };
+
+<*
  Index of the token containing `loc`, or -1.
 *>
 fn sz Lexer.token_at(&self, Location loc)

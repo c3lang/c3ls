@@ -854,7 +854,7 @@ fn void provide_locals(Context* ctx, List{CompletionItem}* items)
 	if (catch enclosing) return;
 	HashSet{String} seen;
 	seen.tinit();
-	foreach (binding : query::locals_in_scope(enclosing, ctx.at))
+	foreach (binding : query::locals_in_scope(ctx.ws.ctx, ctx.sf, enclosing, ctx.at))
 	{
 		String name = binding.name();
 		if (!name.len || !fuzzy_match(name, ctx.prefix) || !seen.add(name)) continue;
@@ -885,6 +885,8 @@ fn void provide_named_args(Context* ctx, List{CompletionItem}* items)
 
 	CallSite? site = query::call_site_at(ctx.sf, ctx.at);
 	if (catch site) return;
+	// In `f({ | })` the braces take fields.
+	if (try list = initializer_around(ctx) && site.call.range.contains_range(list.range)) return;
 	CallTarget target = query::call_target(ctx.ws.ctx, ctx.sf, site.call);
 	NodeArray params = target.params;
 	if (params.len == 0) return;
@@ -1330,25 +1332,47 @@ fn bool takes_member_ref(Context* ctx) @local
 }
 
 <*
- Struct, union or bitstruct whose fields the designators at the cursor
- name, or null.
+ Struct, union or bitstruct, through typedefs and constdefs, whose fields the designators at the cursor name, or null.
  @param [&in] ctx
 *>
 fn Type* designated_struct_at(Context* ctx, SourceFile* sf) @local
 {
 	Type* type = query::initializer_slot_type(ctx.ws.ctx, sf, ctx.at);
-	if (!type) return null;
-	if (try type_node = query::decl_of(ctx.ws.ctx, query::canonical(ctx.ws.ctx, type), sf, ctx.loc) && type_node.kind == STRUCT_DECL) return type;
+	if (try type_node = query::decl_of(ctx.ws.ctx, query::flatten(ctx.ws.ctx, type), sf, ctx.loc) && type_node.kind == STRUCT_DECL) return type;
 	return null;
 }
 
 <*
- Type `name` in scope at the cursor, or else the first workspace symbol of that name.
+ The initializer list around the completion point.
+ @param [&in] ctx
+ @return? NOT_FOUND
 *>
-fn Node*? type_or_symbol(Context* ctx, String name) @local
+fn InitializerListExpr*? initializer_around(Context* ctx) @local
 {
-	if (try node = query::find_type_node_in_context(ctx.ws.ctx, ctx.sf, name, ctx.loc)) return node;
-	return ctx.ws.find_symbol_by_name(name, ctx.sf);
+	Node* at = query::node_at(ctx.sf, ctx.at)!;
+	foreach_r (ancestor : query::ancestors_of(ctx.sf, at))
+	{
+		if (ancestor.kind == INITIALIZER_LIST_EXPR) return ancestor.as(InitializerListExpr);
+	}
+	return NOT_FOUND~;
+}
+
+<*
+ Whether the initializer list around the completion point uses names, like `.x = 1`. c3c does not allow mixing.
+ @param [&in] ctx
+ @return? NOT_FOUND : "The list has no other element to tell by"
+*>
+fn bool? initializes_by_name(Context* ctx) @local
+{
+	InitializerListExpr* list = initializer_around(ctx)!;
+	if (list.is_literal_run()) return false;
+	foreach (element : list.exprs)
+	{
+		if (!element || element.kind == ERROR) continue;
+		if (!element.range.end.before(ctx.at) && !ctx.at.before(element.range.start)) continue;
+		return element.kind == DESIGNATED_INITIALIZER_EXPR || (element.kind == DESIGNATOR_EXPR && element.as(DesignatorExpr).designator_kind == PERIOD);
+	}
+	return NOT_FOUND~;
 }
 
 fn void detect_access_context(Context* ctx, SourceFile* sf)
@@ -1394,14 +1418,13 @@ fn void detect_access_context(Context* ctx, SourceFile* sf)
 			if (open == LBRACE || open == COMMA) ctx.scope = NONE;
 		case LBRACE:
 		case COMMA:
-			// The start of an initializer element, where designators fit.
-			if (Type* struct_type = designated_struct_at(ctx, sf))
-			{
-				ctx.access = INSTANCE;
-				ctx.designated_type = struct_type;
-				ctx.is_designated_initializer = true;
-				ctx.designated_has_dot = false;
-			}
+			// An initializer element starts here. It has to be a field or a plain value, like the elements already there.
+			Type* struct_type = designated_struct_at(ctx, sf);
+			bool? by_name = initializes_by_name(ctx);
+			if (!struct_type || !(by_name ?? true)) break;
+			ctx.designated_type = struct_type;
+			ctx.is_designated_initializer = true;
+			if (by_name ?? false) ctx.access = INSTANCE;
 		default:
 			break;
 	}
@@ -1413,7 +1436,7 @@ const String[] SWIZZLES @local = { "x", "y", "z", "w", "r", "g", "b", "a", "xy",
  Components of the vector `type`, as many as its length when that is known.
  @param [&in] vector
 *>
-fn void inject_vector_swizzles(List{CompletionItem}* items, String prefix, Type* vector)
+fn void inject_vector_swizzles(List{CompletionItem}* items, String prefix, Type* vector, HashSet{String}* seen)
 {
 	sz length = vector.len.to_int() ?? 4;
 	foreach (swizzle : SWIZZLES)
@@ -1425,7 +1448,7 @@ fn void inject_vector_swizzles(List{CompletionItem}* items, String prefix, Type*
 			if (index >= length) fits = false;
 		}
 		if (!fits) continue;
-		if (prefix.len == 0 || swizzle.starts_with(prefix))
+		if (swizzle.starts_with(prefix) && seen.add(swizzle))
 		{
 			items.push(
 			{
@@ -1443,60 +1466,48 @@ fn void inject_vector_swizzles(List{CompletionItem}* items, String prefix, Type*
 }
 
 <*
- Methods an interface declares, with those of the interfaces it extends.
+ Methods an interface declares.
+ @param [&in] iface
 *>
-fn void provide_interface_methods(Context* ctx, List{CompletionItem}* items, Node* iface, HashSet{String}* seen_methods, int depth = 0) @local
+fn void provide_interface_methods(Context* ctx, List{CompletionItem}* items, InterfaceDecl* iface, HashSet{String}* seen) @local
 {
-	if (depth >= query::MAX_ALIAS_DEPTH) return;
-	InterfaceDecl* id = iface.as(InterfaceDecl);
-	String owner = id.name.text();
-	foreach (method : id.methods)
+	foreach (method : iface.methods)
 	{
 		if (!method || method.kind != FN_DECL) continue;
 		Ident*? method_name = method.as(FnDecl).name.get();
 		if (catch method_name) continue;
 		String name = method_name.text;
-		if (fuzzy_match(name, ctx.prefix) && seen_methods.add(name)) add_symbol_completion(ctx, items, name, method, owner, ctx.prefix);
-	}
-	foreach (parent : id.interfaces)
-	{
-		if (try parent_node = query::decl_of(ctx.ws.ctx, query::resolve_in_place(ctx.ws.ctx, parent), ctx.sf, ctx.loc) && parent_node.kind == INTERFACE_DECL)
-		{
-			provide_interface_methods(ctx, items, parent_node, seen_methods, depth + 1);
-		}
+		if (fuzzy_match(name, ctx.prefix) && seen.add(name)) add_symbol_completion(ctx, items, name, method, iface.name.text(), ctx.prefix);
 	}
 }
 
 <*
+ Methods declared on `type`, or on an alias of it.
  @param [&in] ctx
+ @param [&in] type
 *>
-fn void provide_methods_for_type(Context* ctx, List{CompletionItem}* items, Type* type, HashSet{String}* seen_methods)
+fn void provide_methods_for_type(Context* ctx, List{CompletionItem}* items, Type* type, HashSet{String}* seen)
 {
-	if (!type) return;
 	AnalyzerContext* actx = ctx.ws.ctx;
 	String[][] platforms;
-	foreach (source : query::method_sources(actx, ctx.sf, ctx.loc, type))
+	bool any_element = query::has_unknown_element(actx, type);
+	List{DeclInfo*} candidates = query::method_candidates(actx, type);
+	if (any_element)
 	{
-		bool any_element = query::has_unknown_element(actx, source);
-		List{DeclInfo*} candidates = query::method_candidates(actx, source);
-		if (any_element)
+		foreach (head : actx.registry.vector_methods.tvalues()) query::add_chain(&candidates, head);
+	}
+	String owner = query::type_name(type.generic_base());
+	foreach (candidate : candidates)
+	{
+		Node* method = candidate.node;
+		String name = cursor::decl_name(method).text ?? "";
+		if (name.len > 0 && fuzzy_match(name, ctx.prefix)
+			&& query::receiver_matches(actx, method, type, any_element)
+			&& query::compiled_for(actx, ctx.sf, ctx.loc, method, &platforms)
+			&& query::if_conditions_hold(actx, method, type)
+			&& seen.add(name))
 		{
-			foreach (head : actx.registry.vector_methods.tvalues()) query::add_chain(&candidates, head);
-		}
-		String owner = query::type_name(source.generic_base());
-		foreach (candidate : candidates)
-		{
-			Node* method = candidate.node;
-			String name = cursor::decl_name(method).text ?? "";
-			if (name.len > 0 && fuzzy_match(name, ctx.prefix)
-				&& query::receiver_matches(actx, method, source, any_element)
-				&& query::is_symbol_accessible_at(actx, ctx.sf, ctx.loc, method, candidate.mod)
-				&& query::compiled_for(actx, ctx.sf, ctx.loc, method, &platforms)
-				&& query::if_conditions_hold(actx, method, source)
-				&& seen_methods.add(name))
-			{
-				add_symbol_completion(ctx, items, name, method, owner, ctx.prefix);
-			}
+			add_symbol_completion(ctx, items, name, method, owner, ctx.prefix);
 		}
 	}
 }
@@ -1545,15 +1556,17 @@ fn void provide_enum_variants(Context* ctx, List{CompletionItem}* items, Node* e
 }
 
 <*
- Built-in properties of values of type `type`, such as `len` of a slice.
+ Built-in members a value has from `source`, such as `len` of a slice; `type` only when it is the value's own.
 *>
-fn void provide_value_properties(Context* ctx, List{CompletionItem}* items, Type* type) @local
+fn void provide_builtin_members(Context* ctx, List{CompletionItem}* items, MemberSource source, HashSet{String}* seen) @local
 {
+	if (source.type.kind == TYPE_VECTOR) inject_vector_swizzles(items, ctx.prefix, source.type, seen);
 	foreach (property : ValueProperty::values)
 	{
 		if (ctx.prefix.len && !property.name.starts_with(ctx.prefix)) continue;
-		Type* property_type = query::value_property_type(ctx.ws.ctx, ctx.sf, type, property);
-		if (!property_type) continue;
+		if (property == TYPE && source.is_inherited) continue;
+		Type* property_type = query::value_property_type(ctx.ws.ctx, ctx.sf, source.type, property);
+		if (!property_type || !seen.add(property.name)) continue;
 		items.push({
 			.label = property.name,
 			.kind = PROPERTY,
@@ -1568,17 +1581,14 @@ fn void provide_value_properties(Context* ctx, List{CompletionItem}* items, Type
 	}
 }
 
-fn void provide_enum_associated_params(Context* ctx, List{CompletionItem}* items, Node* enum_node, String type_name, String prefix)
+fn void provide_enum_associated_params(Context* ctx, List{CompletionItem}* items, EnumDecl* enum_decl, String type_name, HashSet{String}* seen)
 {
-	if (!enum_node || enum_node.kind != ENUM_DECL) return;
-	EnumDecl* enum_decl = enum_node.as(EnumDecl);
-
 	foreach (param : enum_decl.assoc_params)
 	{
 		if (!param || param.kind != VAR_DECL) continue;
 		VarDecl* vd = param.as(VarDecl);
 		String pname = vd.name.text();
-		if (pname.len > 0 && fuzzy_match(pname, prefix))
+		if (pname.len > 0 && fuzzy_match(pname, ctx.prefix) && seen.add(pname))
 		{
 			String ptype = cursor::raw_type_identifier(vd.type.get()) ?? "";
 			items.push(
@@ -1602,20 +1612,12 @@ fn void provide_enum_associated_params(Context* ctx, List{CompletionItem}* items
 *>
 fn void collect_already_set_fields(Context* ctx, HashSet{String}* out_set) @local
 {
-	Node*? at = query::node_at(ctx.sf, ctx.at);
-	if (catch at) return;
-	InitializerListExpr* list;
-	foreach_r (ancestor : query::ancestors_of(ctx.sf, at))
+	InitializerListExpr*? list = initializer_around(ctx);
+	if (catch list) return;
+	foreach (element : list.exprs)
 	{
-		if (ancestor.kind != INITIALIZER_LIST_EXPR) continue;
-		list = ancestor.as(InitializerListExpr);
-		break;
-	}
-	if (!list) return;
-	foreach (expr : list.exprs)
-	{
-		if (!expr || !expr.range.end.before(ctx.at)) continue;
-		Node* path = expr.kind == DESIGNATED_INITIALIZER_EXPR ? expr.as(DesignatedInitializerExpr).path : expr;
+		if (!element || !element.range.end.before(ctx.at)) continue;
+		Node* path = element.kind == DESIGNATED_INITIALIZER_EXPR ? element.as(DesignatedInitializerExpr).path : element;
 		if (!path || path.kind != DESIGNATOR_EXPR) continue;
 		DesignatorExpr* designator = path.as(DesignatorExpr);
 		// `.a.b` sets a member of `a`, not a field of this type.
@@ -1633,8 +1635,11 @@ fn void add_field(Context* ctx, List{CompletionItem}* items, Node* field, String
 {
 	String insert_str = name;
 	InsertTextFormat format = PLAIN_TEXT;
+	String rank = "0001";
 	if (ctx.is_designated_initializer)
 	{
+		// List fields before values.
+		rank = "00000";
 		if (ctx.designated_has_dot)
 		{
 			insert_str = string::tformat("%s = $1", name);
@@ -1652,7 +1657,7 @@ fn void add_field(Context* ctx, List{CompletionItem}* items, Node* field, String
 		.insertText = insert_str,
 		.insertTextFormat = format,
 		.filterText = name,
-		.sortText = string::tformat("0001_%s", name),
+		.sortText = string::tformat("%s_%s", rank, name),
 		.data = decl_data(ctx, field)
 	});
 }
@@ -1674,14 +1679,6 @@ fn void collect_struct_fields_recursive(Context* ctx, List{CompletionItem}* item
 				if (fname.len > 0 && fuzzy_match(fname, ctx.prefix))
 				{
 					if (seen_fields.add(fname)) add_field(ctx, items, fdecl, fname, declaration::type_text(ctx.ws.ctx, fdecl.type));
-				}
-				if (fdecl.var_flags.is_inline)
-				{
-					Type* inline_type = query::resolve_in_place(ctx.ws.ctx, fdecl.type.get() ?? null);
-					if (try sub_node = query::decl_of(ctx.ws.ctx, inline_type, ctx.sf, ctx.loc) && sub_node.kind == STRUCT_DECL)
-					{
-						collect_struct_fields_recursive(ctx, items, sub_node, seen_fields);
-					}
 				}
 				fdecl = fdecl.next ? fdecl.next.as(VarDecl) : null;
 			}
@@ -1772,65 +1769,39 @@ fn bool provide_ct_properties(Context* ctx, List{CompletionItem}* items, CtValue
 <*
  Members of a value of type `type`, or of what a pointer `type` points to; of a designated initializer, its fields.
  @param [&in] ctx
- @param [&in] type
 *>
 fn void provide_members(Context* ctx, List{CompletionItem}* items, Type* type) @local
 {
 	AnalyzerContext* actx = ctx.ws.ctx;
-	Node* base_expr = ctx.base;
-	if (type.kind == TYPE_POINTER) type = type.inner;
-	String type_label = query::type_name(type.generic_base());
-
-	HashSet{String} seen_methods;
-	seen_methods.tinit();
-
-	Node*? type_node = query::decl_of(actx, type, ctx.sf, ctx.loc);
-	if (try type_node && type_node.kind == ENUM_DECL)
+	// `Color.` names the type itself; `Color.RED.` is a value of it.
+	bool names_type = ctx.base && ctx.base.kind == TYPE_EXPR;
+	HashSet{String} seen;
+	seen.tinit();
+	if (ctx.is_designated_initializer) collect_already_set_fields(ctx, &seen);
+	foreach (source : query::member_sources(actx, ctx.sf, ctx.loc, type, ctx.is_designated_initializer))
 	{
-		// `Color.` names the enum itself: its values; a value of it has its properties.
-		if (base_expr && base_expr.kind == TYPE_EXPR)
+		// Naming an interface does not give access to its parents.
+		if (names_type && source.is_parent) continue;
+		if (!names_type && !ctx.is_designated_initializer) provide_builtin_members(ctx, items, source, &seen);
+		foreach (decl : source.decls)
 		{
-			provide_enum_variants(ctx, items, type_node, type_label, ctx.prefix);
-			if (takes_member_ref(ctx)) provide_enum_associated_params(ctx, items, type_node, type_label, ctx.prefix);
+			// Inherited fields are only reachable through a value.
+			if (names_type && source.is_inherited) break;
+			switch (decl.kind)
+			{
+				case STRUCT_DECL:
+					collect_struct_fields_recursive(ctx, items, decl, &seen);
+				case ENUM_DECL:
+					String name = query::type_name(source.type.generic_base());
+					if (names_type && source.has_methods) provide_enum_variants(ctx, items, decl, name, ctx.prefix);
+					if (!names_type || takes_member_ref(ctx)) provide_enum_associated_params(ctx, items, decl.as(EnumDecl), name, &seen);
+				case INTERFACE_DECL:
+					provide_interface_methods(ctx, items, decl.as(InterfaceDecl), &seen);
+				default:
+					break;
+			}
 		}
-		else
-		{
-			provide_value_properties(ctx, items, type);
-			provide_enum_associated_params(ctx, items, type_node, type_label, ctx.prefix);
-		}
-		provide_methods_for_type(ctx, items, type, &seen_methods);
-		return;
-	}
-
-	provide_value_properties(ctx, items, type);
-
-	Type* flat = query::flatten(actx, type);
-	if (flat && flat.kind == TYPE_VECTOR) inject_vector_swizzles(items, ctx.prefix, flat);
-
-	if (try type_node && type_node.kind == INTERFACE_DECL) provide_interface_methods(ctx, items, type_node, &seen_methods);
-
-	// Typedefs and aliases keep the fields of the struct they stand for; only an inline typedef keeps the methods.
-	if (try fields_node = query::decl_of(actx, flat, ctx.sf, ctx.loc) && fields_node.kind == STRUCT_DECL)
-	{
-		HashSet{String} seen_fields;
-		seen_fields.tinit();
-		if (ctx.is_designated_initializer)
-		{
-			collect_already_set_fields(ctx, &seen_fields);
-		}
-		// Platform code built for several targets gets the fields of each of their variants.
-		List{Node*} variants;
-		variants.tinit();
-		query::usable_variants(actx, ctx.sf, ctx.loc, fields_node, &variants);
-		foreach (variant : variants)
-		{
-			if (variant.kind == STRUCT_DECL) collect_struct_fields_recursive(ctx, items, variant, &seen_fields);
-		}
-	}
-
-	if (!ctx.is_designated_initializer)
-	{
-		provide_methods_for_type(ctx, items, type, &seen_methods);
+		if (source.has_methods) provide_methods_for_type(ctx, items, source.type, &seen);
 	}
 }
 
@@ -1915,21 +1886,8 @@ fn bool provide_member_access(Context* ctx, List{CompletionItem}* items)
 				AnalyzerContext* actx = ctx.ws.ctx;
 				Node* base_expr = ctx.base;
 				Type* type = ctx.is_designated_initializer ? ctx.designated_type : base_expr ? query::type_of(actx, ctx.sf, base_expr, base_expr.range.start) : null;
-				List{Type*} types = query::possible_types(actx, type);
-				if (!types.len()) return false;
-				HashSet{String} seen;
-				seen.tinit();
-				foreach (possible : types)
-				{
-					List{CompletionItem} members;
-					members.tinit();
-					provide_members(ctx, &members, possible);
-					foreach (member : members)
-					{
-						if (!seen.contains(member.label)) items.push(member);
-					}
-					foreach (member : members) seen.add(member.label);
-				}
+				if (!type) return false;
+				provide_members(ctx, items, type);
 				return true;
 			}
 
@@ -2107,7 +2065,7 @@ fn bool in_parentheses(Context* ctx) @local
 <*
  @param [&inout] ctx
 *>
-fn ScopeKind detect_completion_scope(Context* ctx, Type** out_expected_type, Location loc = { -1, -1 })
+fn ScopeKind detect_completion_scope(Context* ctx, Type** out_expected_type, Location loc)
 {
 	if (ctx.offset == 0 || ctx.offset > ctx.sf.content.len) return EXECUTION;
 
@@ -2149,7 +2107,7 @@ fn ScopeKind detect_completion_scope(Context* ctx, Type** out_expected_type, Loc
 	if (expected && slot.parent.kind != CALL_EXPR && slot.parent.kind != NAMED_ARG_EXPR) return TYPE_ASSIGNMENT;
 
 	// Right after a case label's own `:`, the one after its value and before its body.
-	if (before && tokens[before - 1].kind == COLON && !ctx.prefix.len)
+	if (before && tokens[before - 1].kind == COLON && tokens[before - 1].end() == loc)
 	{
 		Location colon = tokens[before - 1].start;
 		Node*? at_colon = query::node_at(ctx.sf, colon);
@@ -2170,41 +2128,24 @@ fn ScopeKind detect_completion_scope(Context* ctx, Type** out_expected_type, Loc
 		}
 	}
 
-	bool in_parens = in_parentheses(ctx);
-
-	if (loc.line >= 0)
+	Node*? enclosing = query::enclosing_top_level(ctx.sf, loc);
+	if (catch enclosing) return GLOBAL;
+	switch (enclosing.kind)
 	{
-		foreach (stmt : ctx.sf.ast.statements)
-		{
-			if (stmt && stmt.range.contains(loc))
-			{
-				switch (stmt.kind)
-				{
-					case FN_DECL:
-						{
-							FnDecl* fd = stmt.as(FnDecl);
-							if (fd.body.contains(loc)) return in_parens ? EXPRESSION : EXECUTION;
-							return GLOBAL;
-						}
-					case MACRO_DECL:
-						{
-							MacroDecl* md = stmt.as(MacroDecl);
-							if (md.body.contains(loc)) return in_parens ? EXPRESSION : EXECUTION;
-							return GLOBAL;
-						}
-					case STRUCT_DECL:
-						return CONTAINER;
-					case ENUM_DECL:
-						return ENUM;
-					default:
-						return GLOBAL;
-				}
-			}
-		}
-		return GLOBAL;
+		case FN_DECL:
+		case MACRO_DECL:
+			Node*? body = enclosing.fn_body().get();
+			if (catch body) return GLOBAL;
+			if (ctx.at.before(body.range.start)) return GLOBAL;
+			bool is_short = tokens[ctx.sf.lexer.first_token_at(body.range.start) - 1].kind == IMPLIES;
+			return is_short || in_parentheses(ctx) ? EXPRESSION : EXECUTION;
+		case STRUCT_DECL:
+			return CONTAINER;
+		case ENUM_DECL:
+			return ENUM;
+		default:
+			return GLOBAL;
 	}
-
-	return EXECUTION;
 }
 
 <*
@@ -2584,7 +2525,7 @@ fn CompletionItem[]? collect(LspProject* project, Uri uri, LspPosition pos, Comp
 	sz word_start = sf.lexer.first_token_at({ loc.line, loc.column - (int)ctx.prefix.len });
 	TokenKind jump = word_start ? sf.lexer.tokens[word_start - 1].kind : EOF;
 	bool space_triggered = context.triggerKind == TRIGGER_CHARACTER && context.triggerCharacter == " ";
-	if (space_triggered && ctx.scope != IMPORT && !expected_type && jump != BREAK && jump != CONTINUE && jump != NEXTCASE)
+	if (space_triggered && ctx.scope != IMPORT && !expected_type && !ctx.is_designated_initializer && jump != BREAK && jump != CONTINUE && jump != NEXTCASE)
 	{
 		return items.array_view();
 	}
@@ -2633,6 +2574,7 @@ fn CompletionItem[]? collect(LspProject* project, Uri uri, LspPosition pos, Comp
 	}
 	else
 	{
+		if (ctx.is_designated_initializer) provide_members(&ctx, &items, ctx.designated_type);
 		bool is_enum_expected = false;
 		if (try node = query::decl_of(ctx.ws.ctx, query::canonical(ctx.ws.ctx, expected_type), sf, loc) && node.kind == ENUM_DECL) is_enum_expected = true;
 

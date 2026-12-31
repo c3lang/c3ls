@@ -299,3 +299,36 @@ fn void reregistering_time_ignores_unrelated_files() @test
 	double ratio = (double)large / (double)small;
 	assert(ratio < 2.0, "4x unrelated files took %.1fx time (%s -> %s)", ratio, small, large);
 }
+
+<* Best of 3 timings of a hover on the member after `count` times `call`. *>
+fn NanoDuration time_chain(String call, int count)
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	DString out = dstring::temp("module app;\nalias Held = fn Node*(int);\nstruct Node { int size; Held held; Node* inner; }\nfn Node* Node.add(&self, int item) => self;\nmacro Node.same(&self) => self;\nfn void main()\n{\n\tNode node;\n\tnode");
+	for (int idx = 0; idx < count; idx++) out.append(call);
+	out.append(".size;\n}\n");
+	proj.workspace.process_file("/virtual/chain.c3", out.str_view());
+	Uri u = uri::from_file_path(tmem, "/virtual/chain.c3");
+	NanoDuration best = (NanoDuration)long::max;
+	for (int run = 0; run < 3; run++)
+	{
+		Clock start = clock::now();
+		String text = hover::hover(&proj, u, { .line = 8, .character = "\tnode.s".len + call.len * count })!!;
+		NanoDuration elapsed = start.mark();
+		assert(text.contains("int size"), "%d times %s: %s", count, call, text);
+		if (elapsed < best) best = elapsed;
+	}
+	return best;
+}
+
+fn void typing_a_call_chain_grows_linearly() @test
+{
+	foreach (call : (String[]){ ".add(1)", ".same()", ".held(1)", ".same().inner" })
+	{
+		// 3.5x the calls: evaluating a receiver twice per call gives a ratio of 32 or more.
+		double ratio = (double)time_chain(call, 7) / (double)time_chain(call, 2);
+		assert(ratio < 12.0, "7 calls of %s took %.1fx the time of 2", call, ratio);
+	}
+}

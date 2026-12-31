@@ -113,3 +113,11 @@ fn void ct_variable_replaces_typed_dollar() @test
 {
 	assert_replaces_typed(items_at(ARGS, 8, 2), "$x", 1, 2);
 }
+
+fn void only_expression_keywords_in_short_bodies() @test
+{
+	foreach (source : (String[]){ "module t;\nmacro f(a) => str\n", "module t;\nmacro f(a) => whi\n", "module t;\nmacro f(a) => str;\n" })
+	{
+		foreach (item : items_at(source, 1, 17)) assert(item.label != "struct" && item.label != "while", "%s", source);
+	}
+}

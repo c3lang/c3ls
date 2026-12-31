@@ -1,6 +1,5 @@
 module analyzer::core::ast;
-
-import std::collections::list;
+import analyzer, std::collections::list;
 
 struct BinaryExpr
 {
@@ -117,6 +116,8 @@ struct LiteralExpr
 {
 	inline Node node;
 	LiteralKind literal_kind;
+	<* Type of a number or character literal. *>
+	PrimitiveType number;
 
 	union
 	{
@@ -376,6 +377,16 @@ struct CtStringifyExpr
 {
 	inline Node node;
 	Node* inner_expr;
+}
+
+<*
+ `$embed(path)`, or `$embed(path, limit)` for the first `limit` bytes.
+*>
+struct CtEmbedExpr
+{
+	inline Node node;
+	Node* path;
+	NullableNode limit;
 }
 
 <*

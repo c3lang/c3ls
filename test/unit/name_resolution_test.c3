@@ -328,7 +328,7 @@ fn void hover_on_an_ambiguous_name_shows_its_modules()
 
 fn void bare_enum_values_resolve_wherever_c3c_infers_them()
 {
-	String head = "module t;\nenum Color\n{\n\tRED,\n\tGREEN\n}\nconstdef Flag : int\n{\n\tFOO = 1,\n\tBAR = 2\n}\nstruct Box { int x; }\nfn int Box.get(&self, Color c) @operator([]) => 1;\nfn void Box.set(&self, Color c, int v) @operator([]=) {}\nalias Bits = Flag;\nstruct Table <Key> { Key key; }\nfn int Table.get(&self, Key key) @operator([]) => 1;\nfn Color? get() => RED;\nfn void take(int a, Color... v, Flag last = FOO) {}\nfn void Box.take(&self, Color... v) {}\nfn void main()\n{\n\tColor c; Flag f; Color[3] list; Box b; Table{Color} table; bool ok; int num;\n\t";
+	String head = "module t;\nenum Color\n{\n\tRED,\n\tGREEN\n}\nconstdef Flag : int\n{\n\tFOO = 1,\n\tBAR = 2\n}\nstruct Box { int x; }\nfn int Box.get(&self, Color c) @operator([]) => 1;\nfn void Box.set(&self, Color c, int v) @operator([]=) {}\nalias Bits = Flag;\nstruct Table <Key> { Key key; }\nfn int Table.get(&self, Key key) @operator([]) => 1;\nfn Color? get() => RED;\nfn void take(int a, Color... v, Flag last = FOO) {}\nfn void Box.take(&self, Color... v) {}\nstruct Pair { int left, right; Color c; }\nstruct Unnamed { Color c; struct { int one; Color two; } }\nunion Either { Color c; Flag f; }\nfn void main()\n{\n\tColor c; Flag f; Color[3] list; Box b; Table{Color} table; bool ok; int num;\n\t";
 	ResolveCase[*] cases = {
 		{ "f = |FOO ^ BAR;", "8 " },
 		{ "f = FOO ^ |BAR;", "9 " },
@@ -359,6 +359,9 @@ fn void bare_enum_values_resolve_wherever_c3c_infers_them()
 		{ "foreach (Color x : { RED, |GREEN }) {}", "4 " },
 		{ "switch (c) { case RED: nextcase |GREEN; case GREEN: break; }", "4 " },
 		{ "switch OUT: (c) { case RED: switch (f) { case FOO: nextcase OUT: |GREEN; default: break; } case GREEN: break; }", "4 " },
+		{ "Pair p = { 1, 2, |GREEN };", "4 " },
+		{ "Unnamed u = { RED, 1, |GREEN };", "4 " },
+		{ "Either e = { |GREEN };", "4 " },
 		// c3c: "The enum type cannot be inferred".
 		{ "c = c + |GREEN;", "" },
 	};
@@ -370,6 +373,25 @@ fn void bare_enum_values_resolve_wherever_c3c_infers_them()
 		if (got != entry.lines) wrong.appendf("\n`%s` goes to line `%s`, not `%s`", entry.body, got, entry.lines);
 	}
 	assert(!wrong.len(), "%s", wrong);
+}
+
+fn void constdef_values_infer_the_type_they_are_built_on()
+{
+	String head = "module t;\nenum Color { RED }\nstruct Cursor { Color color; int num; }\n";
+	ResolveCase[*] cases = {
+		{ "constdef Spot : Cursor { ONE = { |RED, 1 } }", "1 " },
+		{ "constdef Spot : Cursor { ONE = { .|color = RED, .num = 1 } }", "2 " },
+		{ "constdef Spot : Cursor { ONE = { .color = |RED, .num = 1 } }", "1 " },
+		{ "constdef Pair : Color[1] { ONE = { |RED } }", "1 " },
+		// Invalid C3: a bare name is a value of the constdef, not of its backing type.
+		{ "constdef Pick : Color { ONE = |RED }", "" },
+		{ "constdef Pick : Color { RED = Color.RED, SAME = |RED }", "3 " },
+	};
+	foreach (entry : cases)
+	{
+		String got = local_scope_test::definition_lines(string::tformat("%s%s\n", head, entry.body));
+		assert(got == entry.lines, "`%s` goes to line `%s`, not `%s`", entry.body, got, entry.lines);
+	}
 }
 
 fn void variadic_parameter_is_a_slice()

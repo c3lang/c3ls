@@ -10,3 +10,14 @@ excuse
 }
 
 excuse { SHORT_A, SHORT_B, }
+
+excuse
+{
+<* The file does not exist. *>
+NOT_THERE,
+
+		<*
+		Reading failed.
+		*>
+		UNREADABLE
+}

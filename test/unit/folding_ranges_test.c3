@@ -150,3 +150,33 @@ fn void a_documented_module_folds_from_its_module_line()
 	}
 	assert(found);
 }
+
+fn void documented_declarations_fold_from_their_own_line()
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	proj.workspace.process_file("/virtual/documented.c3", "module t;\n<*\n Runs.\n*>\nfn void run()\n{\n}\ninterface Runner\n{\n\t<*\n\t Goes.\n\t*>\n\tfn void go();\n}\n");
+	DString folds = dstring::temp("");
+	foreach (range : folding_ranges::get_folding_ranges(&proj, uri::from_file_path(tmem, "/virtual/documented.c3"))!!)
+	{
+		folds.appendf("%s %d-%d, ", range.kind, range.startLine, range.endLine);
+	}
+	test::eq(folds.str_view(), "region 4-6, region 5-6, region 7-13, comment 1-3, comment 9-11, ");
+}
+
+fn void an_unfinished_function_folds_to_its_last_token()
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	proj.workspace.process_file("/virtual/unfinished.c3", "module t;\nfn void f()\n{\n\tint one;\n\tone =\n\n\nfn void g()\n{\n}\n");
+	bool found;
+	foreach (range : folding_ranges::get_folding_ranges(&proj, uri::from_file_path(tmem, "/virtual/unfinished.c3"))!!)
+	{
+		if (range.startLine != 1) continue;
+		assert(range.endLine == 4);
+		found = true;
+	}
+	assert(found);
+}

@@ -381,6 +381,7 @@ fn void add_chain(List{DeclInfo*}* out, DeclInfo* head)
 *>
 fn DeclInfo*[] rank_entries(AnalyzerContext* context, SourceFile* sf, Location loc, DeclInfo*[] entries)
 {
+	if (entries.len < 2) return entries;
 	bool conditional;
 	foreach (entry : entries)
 	{
@@ -430,17 +431,19 @@ fn bool compiled_for(AnalyzerContext* context, SourceFile* sf, Location loc, Nod
 }
 
 <*
- The variants of the platform-specific declaration `decl`, itself first,
- that the code at `loc` in `sf` may be compiled with; `decl` alone when
- that code is compiled for the target.
- @param [&inout] out
+ The declarations of `type` the code at `loc` in `sf` may be compiled with, the one it is for first: several when
+ that code is built for platforms that each have their own.
 *>
-fn void usable_variants(AnalyzerContext* context, SourceFile* sf, Location loc, Node* decl, List{Node*}* out)
+fn List{Node*} usable_variants(AnalyzerContext* context, SourceFile* sf, Location loc, Type* type)
 {
+	List{Node*} out;
+	out.tinit();
+	Node*? decl = decl_of(context, type, sf, loc);
+	if (catch decl) return out;
 	out.push(decl);
-	if (!sf || !has_feat(context, decl)) return;
+	if (!sf || !has_feat(context, decl)) return out;
 	String[][] platforms = platform_feature_sets(context, sf, loc);
-	if (platforms[0].ptr == context.features.ptr) return;
+	if (platforms[0].ptr == context.features.ptr) return out;
 	List{Node*} variants;
 	variants.tinit();
 	platform_variants(context, decl, &variants);
@@ -448,6 +451,7 @@ fn void usable_variants(AnalyzerContext* context, SourceFile* sf, Location loc, 
 	{
 		if (variant != decl && variant_rank(context, sf, platforms, variant) == 2) out.push(variant);
 	}
+	return out;
 }
 
 <*
@@ -512,110 +516,27 @@ fn void platform_variants(AnalyzerContext* context, Node* decl, List{Node*}* out
 *>
 fn bool if_conditions_hold(AnalyzerContext* context, Node* decl, Type* target)
 {
-	Type*[] args = target && target.kind == TYPE_NAMED ? target.args : {};
-	CtCondition condition = { context, decl, { generic_param_types(context, decl), args } };
-	foreach (attr : cursor::attributes(decl))
+	SourceFile*? sf = source_file::file_of(context, decl);
+	if (catch sf) return true;
+	Expansion use = new_expansion(decl, { generic_param_types(context, decl), target && target.kind == TYPE_NAMED ? target.args : {} });
+	use.@follow(context)
 	{
-		if (!attr || attr.kind != ATTRIBUTE_DECL || attr.as(AttributeDecl).attribute_kind != IF) continue;
-		foreach (expr : attr.as(AttributeDecl).exprs)
+		foreach (attr : cursor::attributes(decl))
 		{
-			if (!(condition.value(expr, 0) ?? true)) return false;
-		}
-	}
-	return true;
-}
-
-<*
- An `@if` condition of `decl`, with the generic parameters of `decl` bound to `args`.
-*>
-struct CtCondition
-{
-	AnalyzerContext* context;
-	Node* decl;
-	GenericBinding binding;
-}
-
-<*
- Value of the condition `expr`: booleans, `!`, `&&`, `||`, constants of the
- module section of `decl` and `Type::kind` compared with a kind name.
-*>
-fn bool? CtCondition.value(&self, Node* expr, int depth)
-{
-	if (depth > MAX_ALIAS_DEPTH) return NOT_FOUND~;
-	switch (expr.kind)
-	{
-		case LITERAL_EXPR:
-			LiteralExpr* lit = expr.as(LiteralExpr);
-			if (lit.literal_kind != BOOL_LITERAL) return NOT_FOUND~;
-			return lit.boolean;
-		case GROUP_EXPR:
-			return self.value(expr.as(GroupExpr).inner, depth);
-		case UNARY_EXPR:
-			UnaryExpr* ue = expr.as(UnaryExpr);
-			if (ue.operator != UNARYOP_NOT) return NOT_FOUND~;
-			return !self.value(ue.expr, depth)!;
-		case BINARY_EXPR:
-			BinaryExpr* be = expr.as(BinaryExpr);
-			switch (be.op)
+			if (!attr || attr.kind != ATTRIBUTE_DECL || attr.as(AttributeDecl).attribute_kind != IF) continue;
+			foreach (expr : attr.as(AttributeDecl).exprs)
 			{
-				case OP_AND:
-				case OP_OR:
-					// `true` decides `||` and `false` decides `&&`, even when the other side is unknown.
-					bool decisive = be.op == OP_OR;
-					bool? left = self.value(be.left, depth);
-					bool? right = self.value(be.right, depth);
-					if ((left ?? !decisive) == decisive || (right ?? !decisive) == decisive) return decisive;
-					if (!@ok(left) || !@ok(right)) return NOT_FOUND~;
-					return !decisive;
-				case OP_EQ:
-				case OP_NE:
-					if (be.right.kind != IDENT_EXPR) return NOT_FOUND~;
-					String kind = self.kind_of(be.left)!;
-					return (kind == be.right.as(IdentExpr).ident.text) == (be.op == OP_EQ);
-				default:
-					return NOT_FOUND~;
+				if (!(ct_value(context, sf, expr).as_bool() ?? true)) return false;
 			}
-		case IDENT_EXPR:
-			IdentExpr* ie = expr.as(IdentExpr);
-			if (@ok(ie.path_expr.get())) return NOT_FOUND~;
-			return self.value(self.constant(ie.ident.text)!, depth + 1);
-		default:
-			return NOT_FOUND~;
-	}
-}
-
-<*
- `TypeKind` name of `T` in the condition `T::kind`.
- @param [&in] expr
-*>
-fn String? CtCondition.kind_of(&self, Node* expr)
-{
-	if (expr.kind != ACCESS_EXPR) return NOT_FOUND~;
-	AccessExpr* acc = expr.as(AccessExpr);
-	if (acc.access_kind != STATIC || acc.member.spelling() != "kind" || acc.left.kind != TYPE_EXPR) return NOT_FOUND~;
-	return type_kind_name(self.context, substitute(self.context, resolve_in_place(self.context, acc.left), self.binding));
-}
-
-<*
- Value of the constant `name` declared in the module section of `decl`.
-*>
-fn Node*? CtCondition.constant(&self, String name)
-{
-	SourceFile* sf = source_file::file_of(self.context, self.decl)!;
-	sz section = section_at(sf, self.decl.range.start);
-	foreach (stmt : sf.ast.statements)
-	{
-		if (!stmt || stmt.kind != VAR_DECL || section_at(sf, stmt.range.start) != section) continue;
-		VarDecl* vd = stmt.as(VarDecl);
-		if (vd.var_flags.is_const && vd.name.is(name)) return vd.init_expr.get();
-	}
-	return NOT_FOUND~;
+		}
+	};
+	return true;
 }
 
 <*
  `TypeKind` name of `type`, as `Type::kind` gives it, when known.
 *>
-fn String? type_kind_name(AnalyzerContext* context, Type* type) @local
+fn String? type_kind_name(AnalyzerContext* context, Type* type)
 {
 	Type* canonical_type = canonical(context, type);
 	if (!canonical_type) return NOT_FOUND~;

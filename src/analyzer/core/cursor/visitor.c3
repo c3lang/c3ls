@@ -668,6 +668,13 @@ fn void? visit_exprs(Node* node, Walk* walk) @private
 				walk.node(str.inner_expr)!;
 				break;
 			}
+		case CT_EMBED_EXPR:
+			{
+				CtEmbedExpr* embed = node.as(CtEmbedExpr);
+				walk.node(embed.path)!;
+				walk.opt(embed.limit)!;
+				break;
+			}
 		case CT_FEATURE_EXPR:
 			{
 				CtFeatureExpr* feat = node.as(CtFeatureExpr);

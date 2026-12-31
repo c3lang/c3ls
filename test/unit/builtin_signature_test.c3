@@ -81,3 +81,14 @@ fn void builtin_docs_do_not_repeat_signature() @test
 		assert(!b.doc.starts_with(string::tformat("`$$%s(", b.name)), "%s doc repeats its signature", b.name);
 	}
 }
+
+fn void signature_help_around_an_embedded_file() @test
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+	proj.workspace.process_file("/virtual/embed.c3", "module app;\nfn void call(char[] data, int count) {}\nfn void main()\n{\n\tcall($embed(\"embed.c3\", 4), 1);\n}\n");
+	SignatureHelpResult res = signature_help::signature_help(&proj, uri::from_file_path(tmem, "/virtual/embed.c3"), { 4, 13 })!!;
+	assert(res.signatures.len == 1);
+	assert(res.activeParameter == 0);
+}

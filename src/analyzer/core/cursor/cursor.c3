@@ -13,26 +13,6 @@ fn Ident*? decl_name(Node* node)
 }
 
 <*
- Type whose fields and methods a struct takes through its inline member `vd`.
- Only a member of a plain or generic type gives them, not a pointer, array, slice or vector.
- @param [&in] vd
-*>
-fn String? inline_type(VarDecl* vd)
-{
-	if (!vd.var_flags.is_inline) return NOT_FOUND~;
-	Node* type = vd.type.get()!;
-	if (type.kind != TYPE_EXPR) return NOT_FOUND~;
-	switch (type.as(TypeExpr).type_kind)
-	{
-		case TYPE_IDENTIFIER:
-		case TYPE_GENERIC:
-			return instance_name(type);
-		default:
-			return NOT_FOUND~;
-	}
-}
-
-<*
  Spelling of the field's node, or "" when there is none.
 *>
 fn String NullableNode.spelling(self, Allocator allocator = tmem) => spelling(self.get(), allocator) ?? "";
@@ -227,60 +207,6 @@ fn bool has_attribute(Node* node, AttributeKind kind, Node** out_attribute)
 }
 
 <*
- Type `node` names, with generic arguments, pointers and array, slice and
- vector suffixes, without optional: `List{Timer}[]*?` is `List{Timer}[]*`.
- Types that are not named, such as `$Typeof(x)`, are spelled as written.
-*>
-fn String instance_name(Node* node)
-{
-	DString out;
-	out.tinit();
-	append_type(&out, node);
-	return out.str_view();
-}
-
-fn void append_type(DString* out, Node* node) @local
-{
-	if (!node) return;
-	if (node.kind != TYPE_EXPR)
-	{
-		out.append(spelling(node, tmem));
-		return;
-	}
-	TypeExpr* te = node.as(TypeExpr);
-	switch (te.type_kind)
-	{
-		case TYPE_IDENTIFIER:
-			if (try name = te.unresolved.name.get()) out.append(name.text);
-		case TYPE_POINTER:
-			append_type(out, te.modify.base);
-			out.append('*');
-		case TYPE_SLICE:
-			append_type(out, te.modify.base);
-			out.append("[]");
-		case TYPE_ARRAY:
-			append_type(out, te.array.base);
-			out.appendf("[%s]", te.array.len_expr.spelling(tmem) ?: "*");
-		case TYPE_VECTOR:
-			append_type(out, te.array.base);
-			out.appendf("[<%s>]", te.array.len_expr.spelling(tmem) ?: "*");
-		case TYPE_GENERIC:
-			append_type(out, te.generic.base);
-			out.append('{');
-			foreach (idx, arg : te.generic.params)
-			{
-				if (idx > 0) out.append(", ");
-				out.append(spelling(arg, tmem));
-			}
-			out.append('}');
-		case TYPE_TYPEOF:
-		case TYPE_TYPEFROM:
-		case TYPE_FUNCTION:
-			out.append(spelling(node, tmem));
-	}
-}
-
-<*
  The named type `node` is built on: `foo::List` of `foo::List{int}*[]`.
 *>
 fn TypeExpr*? named_type(Node* node)
@@ -411,6 +337,11 @@ fn Node*? contract(Node* node)
 	return contract.get();
 }
 
+<*
+ Start of `node` without its docs, which are part of its range.
+*>
+fn Location header_start(Node* node) => contract(node).range.end ?? node.range.start;
+
 fn String docs(Node* node)
 {
 	if (!node) return "";
@@ -428,6 +359,21 @@ fn String docs(Node* node)
 	}
 
 	return "";
+}
+
+<*
+ The members of a struct, union or bitstruct. `int left, right;` gives two.
+ @param [&in] decl
+*>
+fn List{Node*} struct_members(StructDecl* decl)
+{
+	List{Node*} members;
+	members.tinit();
+	foreach (field : decl.fields)
+	{
+		for (Node* member = field; member; member = member.kind == VAR_DECL ? member.as(VarDecl).next : null) members.push(member);
+	}
+	return members;
 }
 
 fn Node*? find_member_in_type(Node* node, String name)
@@ -488,6 +434,12 @@ fn Node*? find_member_in_type(Node* node, String name)
 				}
 				return NOT_FOUND~;
 			}
+		case INTERFACE_DECL:
+			foreach (method : node.as(InterfaceDecl).methods)
+			{
+				if (method && method.kind == FN_DECL && method.as(FnDecl).name.is(name)) return method;
+			}
+			return NOT_FOUND~;
 		default:
 			return NOT_FOUND~;
 	}

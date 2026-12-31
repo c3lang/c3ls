@@ -68,3 +68,26 @@ fn void test_top_level_include_and_exec_parse()
 	}
 	test::eq(includes, 2);
 }
+
+fn void a_loop_body_on_the_next_line_needs_braces()
+{
+	foreach (idx, header : (String[]){ "for (; total < 3;)", "while (total < 3)" })
+	{
+		LspProject proj;
+		proj.init(mem);
+		defer proj.free();
+		String path = "/virtual/loop_body.c3";
+		String frame = "module t;\nfn void main()\n{\n\tint total;\n\t%s%s\n}\n";
+		foreach (body : (String[]){ " total++;", "\n\t{\n\t\ttotal++;\n\t}" })
+		{
+			proj.workspace.process_file(path, string::tformat(frame, header, body));
+			test::eq(proj.workspace.get_diagnostics(path).len, 0);
+		}
+		proj.workspace.process_file(path, string::tformat(frame, header, "\n\t\ttotal++;"));
+		LspDiagnostic[] errors = proj.workspace.get_diagnostics(path);
+		test::eq(errors.len, 1);
+		test::eq(errors[0].message, string::tformat("A single statement after '%s' must be placed on the same line, or be enclosed in {}.", (String[]){ "for", "while" }[idx]));
+		test::eq(errors[0].range.start.line, 5);
+		test::eq(errors[0].range.start.character, 2);
+	}
+}

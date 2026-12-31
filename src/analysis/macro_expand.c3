@@ -129,7 +129,7 @@ fn String source_text(SourceFile* sf, Range range) @local
 {
 	OffsetCursor offsets = { .text = sf.content };
 	sz start = offsets.at(range.start);
-	return sf.content[start:offsets.at(range.end) - start];
+	return sf.content[start:offsets.at(sf.lexer.written_range(range).end) - start];
 }
 
 <*

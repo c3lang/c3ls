@@ -16,15 +16,21 @@ import uri;
 *>
 struct Folds
 {
+	Lexer* lexer;
 	List{FoldingRange} ranges;
 	HashSet{ulong} seen;
 }
 
-fn void Folds.add(&self, uint start_line, uint end_line, String kind)
+fn void Folds.add(&self, int start_line, int end_line, String kind)
 {
-	if (end_line <= start_line || !self.seen.add((ulong)start_line << 32 | end_line)) return;
-	self.ranges.push({ .startLine = start_line, .endLine = end_line, .kind = kind });
+	if (end_line <= start_line || !self.seen.add((ulong)start_line << 32 | (uint)end_line)) return;
+	self.ranges.push({ .startLine = (uint)start_line, .endLine = (uint)end_line, .kind = kind });
 }
+
+<*
+ First line of `node`, skipping its docs: those fold on their own.
+*>
+fn int Folds.header_line(&self, Node* node) => self.lexer.tokens[self.lexer.first_token_at(cursor::header_start(node))].start.line;
 
 fn ChildVisitResult collect_folding_callback(Node* child, Node* parent, void* user_data)
 {
@@ -48,7 +54,7 @@ fn ChildVisitResult collect_folding_callback(Node* child, Node* parent, void* us
 			case DO_WHILE_STMT:
 			case FOREACH_STMT:
 			case IF_STMT:
-				folds.add((uint)child.range.start.line, (uint)child.range.end.line, "region");
+				folds.add(folds.header_line(child), folds.lexer.written_range(child.range).end.line, "region");
 			default:
 				break;
 		}
@@ -63,7 +69,7 @@ fn void collect_comment_folds(Lexer* lexer, Folds* folds)
 	{
 		if (comment.kind == BLOCK_COMMENT && comment.range.end.line > comment.range.start.line)
 		{
-			folds.add((uint)comment.range.start.line, (uint)comment.range.end.line, "comment");
+			folds.add(comment.range.start.line, comment.range.end.line, "comment");
 		}
 	}
 	int docs_start = -1;
@@ -74,7 +80,7 @@ fn void collect_comment_folds(Lexer* lexer, Folds* folds)
 			case DOCS_START:
 				docs_start = tok.start.line;
 			case DOCS_END:
-				if (docs_start >= 0 && tok.end().line > docs_start) folds.add((uint)docs_start, (uint)tok.end().line, "comment");
+				if (docs_start >= 0 && tok.end().line > docs_start) folds.add(docs_start, tok.end().line, "comment");
 				docs_start = -1;
 			default:
 				break;
@@ -86,7 +92,7 @@ fn FoldingRange[]? get_folding_ranges(LspProject* project, Uri uri)
 {
 	SourceFile* sf = project.workspace.get_source_file_by_path(uri.path)!;
 
-	Folds folds;
+	Folds folds = { .lexer = &sf.lexer };
 	folds.ranges.tinit();
 	folds.seen.tinit();
 
@@ -101,13 +107,13 @@ fn FoldingRange[]? get_folding_ranges(LspProject* project, Uri uri)
 			{
 				import_start = stmt.range.start.line;
 			}
-			import_end = stmt.range.end.line;
+			import_end = sf.lexer.written_range(stmt.range).end.line;
 		}
 		else
 		{
 			if (import_start != -1 && import_end > import_start)
 			{
-				folds.add((uint)import_start, (uint)import_end, "imports");
+				folds.add(import_start, import_end, "imports");
 			}
 			import_start = -1;
 			import_end = -1;
@@ -115,11 +121,10 @@ fn FoldingRange[]? get_folding_ranges(LspProject* project, Uri uri)
 	}
 	if (import_start != -1 && import_end > import_start)
 	{
-		folds.add((uint)import_start, (uint)import_end, "imports");
+		folds.add(import_start, import_end, "imports");
 	}
 
-	// A file holding several modules folds each, from its `module` line, past the docs its
-	// range includes, to its last statement.
+	// With several modules in a file, each folds from its `module` line to its last statement.
 	sz modules;
 	foreach (stmt : sf.ast.statements) if (stmt.kind == MODULE_DECL) modules++;
 	if (modules > 1)
@@ -130,12 +135,12 @@ fn FoldingRange[]? get_folding_ranges(LspProject* project, Uri uri)
 		{
 			if (stmt.kind == MODULE_DECL)
 			{
-				if (start >= 0) folds.add((uint)start, (uint)end, "region");
-				start = (stmt.as(ModuleDecl).path.get() ?? stmt).range.start.line;
+				if (start >= 0) folds.add(start, end, "region");
+				start = folds.header_line(stmt);
 			}
-			end = stmt.range.end.line;
+			end = sf.lexer.written_range(stmt.range).end.line;
 		}
-		folds.add((uint)start, (uint)end, "region");
+		folds.add(start, end, "region");
 	}
 
 	foreach (stmt : sf.ast.statements)

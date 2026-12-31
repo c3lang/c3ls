@@ -4,12 +4,14 @@ import analyzer, std::collections::list, std::io;
 enum CtKind : char
 {
 	INTEGER,
+	REAL,
 	BOOLEAN,
 	STRING,
 	TYPE,
 	TYPEID,
 	SYMBOL,
 	LIST,
+	NAME,
 	VALUE,
 }
 
@@ -47,7 +49,7 @@ struct CtList
 
 <*
  A value known at compile time. A `TYPE` or `TYPEID` without `type` names a type not known before it is
- instantiated; of a `VALUE`, only its type is known.
+ instantiated; a `NAME` is the value `text` of an enum or constdef; of a `VALUE`, only its type is known.
 *>
 struct CtValue (Printable)
 {
@@ -57,6 +59,7 @@ struct CtValue (Printable)
 	union
 	{
 		int128 integer;
+		double real;
 		bool boolean;
 		String text;
 		CtSymbol symbol;
@@ -65,8 +68,8 @@ struct CtValue (Printable)
 }
 
 <*
- `self` as hover shows it: a known number, boolean, string or type; nothing for anything else. An
- integer of an unsigned type prints unsigned.
+ `self` as hover shows it: a known number, boolean, string, enum value or type; nothing for anything else.
+ An integer of an unsigned type prints unsigned.
 *>
 fn sz? CtValue.to_format(&self, Formatter* formatter) @dynamic
 {
@@ -78,11 +81,33 @@ fn sz? CtValue.to_format(&self, Formatter* formatter) @dynamic
 			return formatter.printf("%s", self.integer);
 		case BOOLEAN: return formatter.print(self.boolean ? "true" : "false");
 		case STRING: return formatter.printf("\"%s\"", self.text);
+		case NAME: return formatter.print(self.text);
 		case TYPE:
 		case TYPEID: return self.type ? formatter.printf("%s", self.type) : 0;
 		default: return 0;
 	}
 }
+
+<*
+ @return? NOT_FOUND : "Not a number"
+*>
+fn double? CtValue.as_real(self) => self.kind == REAL ? self.real : self.kind == INTEGER ? self.integer : NOT_FOUND~;
+
+<*
+ @return? NOT_FOUND : "Not an integer"
+*>
+fn sz? CtValue.as_index(self) => self.kind == INTEGER ? (sz)self.integer : NOT_FOUND~;
+
+<*
+ @return? NOT_FOUND : "Not a boolean"
+*>
+fn bool? CtValue.as_bool(self) => self.kind == BOOLEAN ? self.boolean : NOT_FOUND~;
+
+<*
+ The text of a string, with its escapes replaced.
+ @return? NOT_FOUND : "Not a string"
+*>
+fn String? CtValue.as_string(self) => self.kind == STRING ? self.text.tunescape(allow_unquoted: true, lenient: true) ?? NOT_FOUND~ : NOT_FOUND~;
 
 <*
  The type `self` names, as a type or a `typeid`.
@@ -103,6 +128,8 @@ fn Type* CtValue.runtime_type(self, AnalyzerContext* context)
 		case BOOLEAN: return lookup.builtin(BOOL);
 		case STRING: return self.type ?: lookup.string;
 		case TYPEID: return lookup.builtin(TYPEID);
+		case REAL:
+		case NAME:
 		case VALUE: return self.type;
 		case LIST:
 			switch (self.list.entry)
@@ -116,31 +143,25 @@ fn Type* CtValue.runtime_type(self, AnalyzerContext* context)
 }
 
 <*
- How deep constants and macro calls are evaluated into each other, so that a cycle cannot hang.
-*>
-const int MAX_CT_DEPTH = 32;
-
-<*
- Evaluates compile-time expressions of `sf`: literals, constants, the `$` parameters `params` of the
- macro being evaluated with their `args`, target constants such as `$$C_INT_SIZE`, operators, and calls
- of macros through their `$switch`, `$if` and `return`. Anything else is unknown.
+ Evaluates compile-time expressions of `sf`: literals, constants, the compile-time parameters of the macro being
+ followed, target constants such as `$$C_INT_SIZE`, operators, and calls of macros through their `$switch`, `$if`
+ and `return`. Anything else is unknown.
 *>
 struct CtEvaluator
 {
 	AnalyzerContext* context;
 	SourceFile* sf;
-	NodeArray params;
-	CtValue[] args;
-	<* Generic arguments of the declaration `sf` writes the expression in. *>
-	GenericBinding binding;
-	<* Set, if given, when the value depends on the compilation target. *>
-	bool* varies;
-	int depth;
 }
 
+<*
+ Marks the running evaluation as depending on the compilation target.
+*>
 fn void CtEvaluator.set_varies(&self)
 {
-	if (self.varies) *self.varies = true;
+	for (Expansion* each = self.context.expansion; each; each = each.outer)
+	{
+		if (each.varies) *each.varies = true;
+	}
 }
 
 <*
@@ -158,7 +179,7 @@ fn CtValue? ct_value(AnalyzerContext* context, SourceFile* sf, Node* expr)
 *>
 fn CtValue? CtEvaluator.value(&self, Node* expr)
 {
-	if (!expr || expr.kind == ERROR || self.depth > MAX_CT_DEPTH) return NOT_FOUND~;
+	if (!expr || expr.kind == ERROR) return NOT_FOUND~;
 	switch (expr.kind)
 	{
 		case LITERAL_EXPR:
@@ -167,12 +188,14 @@ fn CtValue? CtEvaluator.value(&self, Node* expr)
 			{
 				case INT_LITERAL:  return { .kind = INTEGER, .integer = (int128)lit.integer };
 				case BOOL_LITERAL: return { .kind = BOOLEAN, .boolean = lit.boolean };
+				case REAL_LITERAL: return { .kind = REAL, .type = self.context.lookup.builtin(lit.number), .real = lit.real };
+				case STRING_LITERAL: return { .kind = STRING, .text = lit.string };
 				default:           return NOT_FOUND~;
 			}
 		case GROUP_EXPR:
 			return self.value(expr.as(GroupExpr).inner);
 		case TYPE_EXPR:
-			return { .kind = TYPE, .type = substitute(self.context, resolve(self.context, self.sf, expr), self.binding) };
+			return { .kind = TYPE, .type = resolve(self.context, self.sf, expr) };
 		case CT_REFLECT_EXPR:
 			return self.reflected(expr.as(CtReflectExpr).inner_expr);
 		case CT_FEATURE_EXPR:
@@ -180,7 +203,7 @@ fn CtValue? CtEvaluator.value(&self, Node* expr)
 			return { .kind = BOOLEAN, .boolean = any_feature_list_holds(self.context, self.context.features, self.sf, expr.as(CtFeatureExpr).expr_list) };
 		case COMPILER_CONST_EXPR:
 			self.set_varies();
-			return target_constant(self.context.target, expr.as(CompilerConstExpr).name.text);
+			return target_constant(self.context.target, BuiltinConstant::lookup_field(name, expr.as(CompilerConstExpr).name.text)!);
 		case IDENT_EXPR:
 			return self.named(expr.as(IdentExpr));
 		case ACCESS_EXPR:
@@ -192,16 +215,17 @@ fn CtValue? CtEvaluator.value(&self, Node* expr)
 			CtValue list = self.value((des.path.get() ?? NOT_FOUND~)!)!;
 			if (list.kind != LIST) return NOT_FOUND~;
 			// An index is the start of a single-element range.
-			int128 index = -1;
 			Node* position = des.data.range.as(RangeExpr).start.get() ?? null;
-			if (try known = self.value(position) && known.kind == INTEGER) index = known.integer;
-			return self.entry(list.list, index);
+			return self.entry(list.list, self.value(position).as_index() ?? -1);
 		case UNARY_EXPR:
 			UnaryExpr* ue   = expr.as(UnaryExpr);
 			CtValue operand = self.value(ue.expr)!;
 			switch (ue.operator)
 			{
-				case UNARYOP_NEG:    if (operand.kind == INTEGER) return { .kind = INTEGER, .integer = -operand.integer };
+				case UNARYOP_NEG:
+					if (operand.kind == INTEGER) return { .kind = INTEGER, .integer = -operand.integer };
+					if (operand.kind == REAL) return { .kind = REAL, .type = operand.type, .real = -operand.real };
+					if (operand.kind == VALUE) return operand;
 				case UNARYOP_BITNEG: if (operand.kind == INTEGER) return { .kind = INTEGER, .integer = ~operand.integer };
 				case UNARYOP_NOT:    if (operand.kind == BOOLEAN) return { .kind = BOOLEAN, .boolean = !operand.boolean };
 				case UNARYOP_PLUS:   if (operand.kind == INTEGER) return operand;
@@ -212,47 +236,84 @@ fn CtValue? CtEvaluator.value(&self, Node* expr)
 			return self.binary(expr.as(BinaryExpr));
 		case TERNARY_EXPR:
 			TernaryExpr* te = expr.as(TernaryExpr);
-			CtValue cond    = self.value(te.cond)!;
-			if (cond.kind != BOOLEAN) return NOT_FOUND~;
-			return self.value(cond.boolean ? te.then_expr : te.else_expr);
+			return self.value(self.value(te.cond).as_bool()! ? te.then_expr : te.else_expr);
 		case CALL_EXPR:
 			return self.call(expr.as(CallExpr));
+		case CT_DEFINED_EXPR:
+			bool all = true;
+			foreach (each : expr.as(CtDefinedExpr).expr_list) all &= self.is_defined(each)!;
+			return { .kind = BOOLEAN, .boolean = all };
+		case VAARG_EXPR:
+			Expansion* expansion = self.context.expansion;
+			VaargExpr* vaarg = expr.as(VaargExpr);
+			if (!expansion || expansion.is_partial) return NOT_FOUND~;
+			if (!@ok(vaarg.expr.get())) return { .kind = INTEGER, .type = self.context.lookup.builtin(SZ), .integer = expansion.varargs.len() };
+			Argument*[] possible = expansion.vaargs(self.context, self.sf, vaarg);
+			return possible.len == 1 ? possible[0].known(self.context) : NOT_FOUND~;
 		default:
 			return NOT_FOUND~;
 	}
 }
 
 <*
- The value of the constant or `$` parameter `ident` names.
+ Whether `expr` in a `$defined` is valid: the names, members and elements it needs exist.
+ @return? NOT_FOUND
+*>
+fn bool? CtEvaluator.is_defined(&self, Node* expr)
+{
+	if (!expr) return NOT_FOUND~;
+	AnalyzerContext* context = self.context;
+	switch (expr.kind)
+	{
+		case GROUP_EXPR:
+			return self.is_defined(expr.as(GroupExpr).inner);
+		case IDENT_EXPR:
+			Ident* ident = expr.as(IdentExpr).ident;
+			if (context.expansion)
+			{
+				if (try argument = context.expansion.argument_named(ident.text)) return context.expansion.is_partial ? NOT_FOUND~ : argument != null;
+			}
+			Node*? named = resolve_name(context, self.sf, expr, ident.range.start);
+			if (catch named) return false;
+			// It may not exist on another target.
+			if (named.kind.has_decl_header() && has_feat(context, named)) return NOT_FOUND~;
+			return true;
+		case ACCESS_EXPR:
+			AccessExpr* access = expr.as(AccessExpr);
+			if (access.left.kind != TYPE_EXPR && !self.is_defined(access.left)!) return false;
+			Type* owner = value_type(type_of(context, self.sf, access.left));
+			if (access.access_kind != INSTANCE || !is_known(context, owner)) return NOT_FOUND~;
+			return @ok(find_member(context, owner, access.member.spelling(), self.sf, expr.range.start));
+		case DESIGNATOR_EXPR:
+			DesignatorExpr* element = expr.as(DesignatorExpr);
+			Node* indexed = (element.path.get() ?? NOT_FOUND~)!;
+			if (element.designator_kind != INDEX || !self.is_defined(indexed)!) return element.designator_kind == INDEX ? false : NOT_FOUND~;
+			if (!is_known(context, value_type(type_of(context, self.sf, indexed)))) return NOT_FOUND~;
+			return type_of(context, self.sf, expr) != null;
+		default:
+			return NOT_FOUND~;
+	}
+}
+
+<*
+ Whether `type`, or the type it points to, is built in or has a visible declaration.
+*>
+fn bool is_known(AnalyzerContext* context, Type* type) @local
+{
+	Type* root = canonical(context, type);
+	if (root && root.kind == TYPE_POINTER) root = canonical(context, root.inner);
+	return root && root.kind != TYPE_GENERIC_PARAM && (root.kind != TYPE_NAMED || @ok(decl_of(context, root)));
+}
+
+<*
+ The value of the constant, compile-time variable or compile-time parameter named by `ident`.
  @param [&in] ident
  @return? NOT_FOUND
 *>
 fn CtValue? CtEvaluator.named(&self, IdentExpr* ident)
 {
 	String name = ident.ident.text;
-	if (!@ok(ident.path_expr.get()))
-	{
-		foreach (idx, param : self.params)
-		{
-			if (param.as(VarDecl).name.is(name)) return self.args[idx];
-		}
-		// A compile-time variable has the value it starts with; a `typeid` parameter, some type.
-		if (name.starts_with("$"))
-		{
-			Location last = { ident.range.end.line, ident.range.end.column - 1 };
-			Node* decl = resolve_symbol_at(self.context, self.sf, last)!;
-			if (decl.kind != VAR_DECL) return NOT_FOUND~;
-			if (try init = decl.as(VarDecl).init_expr.get())
-			{
-				CtEvaluator inner = *self;
-				inner.depth++;
-				return inner.value(init);
-			}
-			Type* declared = resolve_in_place(self.context, decl.as(VarDecl).type.get() ?? null);
-			if (declared && declared.kind == TYPE_TYPEID) return { .kind = TYPEID };
-			return NOT_FOUND~;
-		}
-	}
+	if (name.starts_with("$") || name.starts_with("#")) return self.variable(name, ident.range.start);
 	Location loc = ident.range.start;
 	Node* decl;
 	if (try path = ident.path_expr.get())
@@ -267,8 +328,71 @@ fn CtValue? CtEvaluator.named(&self, IdentExpr* ident)
 	Node* init        = (decl.as(VarDecl).init_expr.get() ?? NOT_FOUND~)!;
 	// Platform code can declare the constant differently.
 	if (has_feat(self.context, decl)) self.set_varies();
-	CtEvaluator inner = { .context = self.context, .sf = source_file::file_of(self.context, decl)!, .varies = self.varies, .depth = self.depth + 1 };
-	return inner.value(init);
+	SourceFile* sf = source_file::file_of(self.context, decl)!;
+	Expansion* here = self.context.expansion;
+	Expansion constant = new_expansion(decl, here ? here.binding : {}, here);
+	constant.@follow(self.context) { return ct_value(self.context, sf, init); };
+	return NOT_FOUND~;
+}
+
+<*
+ The value of a compile-time parameter or variable: the argument of the current macro call, or the initial value of a
+ variable that is never reassigned.
+ @return? NOT_FOUND
+*>
+fn CtValue? CtEvaluator.variable(&self, String name, Location loc)
+{
+	if (self.context.expansion)
+	{
+		if (try argument = self.context.expansion.argument_named(name)) return argument ? argument.known(self.context) : NOT_FOUND~;
+	}
+	Node* decl = find_local_decl_in_file(self.sf, name, null, self.context, loc)!;
+	if (decl.kind != VAR_DECL) return NOT_FOUND~;
+	VarDecl* variable = decl.as(VarDecl);
+	bool is_param = variable.var_kind >= VAR_PARAM;
+	if (try start = variable.init_expr.get() && !is_param && !is_reassigned(self.sf, decl))
+	{
+		@resolving(decl) { return self.value(start); };
+		return NOT_FOUND~;
+	}
+	// The argument is not known, but it has to be a type.
+	Type* declared = resolve_in_place(self.context, variable.type.get() ?? null);
+	return is_param && declared && declared.kind == TYPE_TYPEID ? { .kind = TYPEID } : NOT_FOUND~;
+}
+
+struct AssignmentSearch @local
+{
+	String name;
+	bool found;
+}
+
+fn ChildVisitResult find_assignment(Node* child, Node* parent, void* user_data) @local
+{
+	AssignmentSearch* search = user_data;
+	switch (child.kind)
+	{
+		case BINARY_EXPR:
+			BinaryExpr* assignment = child.as(BinaryExpr);
+			search.found |= (assignment.op >= OP_ASSIGN || assignment.op == OP_CT_CONCAT_ASSIGN) && names_param(assignment.left, search.name);
+		case UNARY_EXPR:
+		case POST_UNARY_EXPR:
+			UnaryExpr* step = child.kind == UNARY_EXPR ? child.as(UnaryExpr) : &child.as(PostUnaryExpr).unary;
+			search.found |= (step.operator == UNARYOP_INC || step.operator == UNARYOP_DEC) && names_param(step.expr, search.name);
+		default:
+			break;
+	}
+	return search.found ? BREAK : RECURSE;
+}
+
+<*
+ Whether the local `decl` is ever assigned after its declaration.
+ @param [&in] decl
+*>
+fn bool is_reassigned(SourceFile* sf, Node* decl) @local
+{
+	AssignmentSearch search = { .name = decl.as(VarDecl).name.text() };
+	if (try owner = enclosing_top_level(sf, decl.range.start)) cursor::visit(owner, null, { .on_enter = &find_assignment }, &search);
+	return search.found;
 }
 
 <*
@@ -277,62 +401,88 @@ fn CtValue? CtEvaluator.named(&self, IdentExpr* ident)
 *>
 fn CtValue? CtEvaluator.binary(&self, BinaryExpr* be)
 {
-	CtValue left = self.value(be.left)!;
-	// `&&` and `||` are decided by their left side when it can.
-	if (left.kind == BOOLEAN && (be.op == OP_AND || be.op == OP_CT_AND) && !left.boolean) return left;
-	if (left.kind == BOOLEAN && (be.op == OP_OR || be.op == OP_CT_OR) && left.boolean) return left;
-	CtValue right = self.value(be.right)!;
-	if (@ok(left.named_type()))
+	switch (be.op)
 	{
-		if (be.op != OP_EQ && be.op != OP_NE) return NOT_FOUND~;
-		bool equal = self.binary_values(left, right)!.boolean;
-		return { .kind = BOOLEAN, .boolean = be.op == OP_EQ ? equal : !equal };
-	}
-	if (left.kind != right.kind) return NOT_FOUND~;
-	switch (left.kind)
-	{
-		case BOOLEAN:
-			switch (be.op)
-			{
-				case OP_AND:
-				case OP_CT_AND:
-				case OP_OR:
-				case OP_CT_OR: return right;
-				case OP_EQ:    return { .kind = BOOLEAN, .boolean = left.boolean == right.boolean };
-				case OP_NE:    return { .kind = BOOLEAN, .boolean = left.boolean != right.boolean };
-				default:       return NOT_FOUND~;
-			}
-		case INTEGER:
-			int128 left_int = left.integer;
-			int128 right_int = right.integer;
-			switch (be.op)
-			{
-				case OP_ADD:     return { .kind = INTEGER, .integer = left_int + right_int };
-				case OP_SUB:     return { .kind = INTEGER, .integer = left_int - right_int };
-				case OP_MULT:    return { .kind = INTEGER, .integer = left_int * right_int };
-				case OP_DIV:     if (right_int != 0) return { .kind = INTEGER, .integer = left_int / right_int };
-				case OP_MOD:     if (right_int != 0) return { .kind = INTEGER, .integer = left_int % right_int };
-				case OP_SHL:     if (right_int >= 0 && right_int < 128) return { .kind = INTEGER, .integer = left_int << right_int };
-				case OP_SHR:     if (right_int >= 0 && right_int < 128) return { .kind = INTEGER, .integer = left_int >> right_int };
-				case OP_BIT_AND: return { .kind = INTEGER, .integer = left_int & right_int };
-				case OP_BIT_OR:  return { .kind = INTEGER, .integer = left_int | right_int };
-				case OP_BIT_XOR: return { .kind = INTEGER, .integer = left_int ^ right_int };
-				case OP_EQ:      return { .kind = BOOLEAN, .boolean = left_int == right_int };
-				case OP_NE:      return { .kind = BOOLEAN, .boolean = left_int != right_int };
-				case OP_LT:      return { .kind = BOOLEAN, .boolean = left_int < right_int };
-				case OP_LE:      return { .kind = BOOLEAN, .boolean = left_int <= right_int };
-				case OP_GT:      return { .kind = BOOLEAN, .boolean = left_int > right_int };
-				case OP_GE:      return { .kind = BOOLEAN, .boolean = left_int >= right_int };
-				default:         break;
-			}
-			return NOT_FOUND~;
+		case OP_AND:
+		case OP_CT_AND:
+		case OP_OR:
+		case OP_CT_OR:
+			// `true` decides `||` and `false` decides `&&`, even when the other side is not known.
+			bool decisive = be.op == OP_OR || be.op == OP_CT_OR;
+			CtValue? left = self.value(be.left);
+			if (try left && left.kind == BOOLEAN && left.boolean == decisive) return left;
+			CtValue right = self.value(be.right)!;
+			if (right.kind != BOOLEAN) return NOT_FOUND~;
+			return right.boolean == decisive || @ok(left) ? right : NOT_FOUND~;
+		case OP_EQ:
+		case OP_NE:
+			CtValue left = self.value(be.left)!;
+			bool equal = self.equals(left, self.value_beside(be.right, left)!)!;
+			return { .kind = BOOLEAN, .boolean = equal == (be.op == OP_EQ) };
 		default:
-			return NOT_FOUND~;
+			break;
+	}
+	CtValue left = self.value(be.left)!;
+	CtValue right = self.value(be.right)!;
+	if (try left_real = left.as_real() && try right_real = right.as_real() && (left.kind == REAL || right.kind == REAL))
+	{
+		return compared(be.op, left_real, right_real);
+	}
+	if (left.kind == STRING && right.kind == STRING && be.op == OP_CT_CONCAT) return { .kind = STRING, .text = left.text.tconcat(right.text) };
+	if (left.kind != INTEGER || right.kind != INTEGER) return NOT_FOUND~;
+	int128 left_int = left.integer;
+	int128 right_int = right.integer;
+	switch (be.op)
+	{
+		case OP_ADD:     return { .kind = INTEGER, .integer = left_int + right_int };
+		case OP_SUB:     return { .kind = INTEGER, .integer = left_int - right_int };
+		case OP_MULT:    return { .kind = INTEGER, .integer = left_int * right_int };
+		case OP_DIV:     if (right_int != 0) return { .kind = INTEGER, .integer = left_int / right_int };
+		case OP_MOD:     if (right_int != 0) return { .kind = INTEGER, .integer = left_int % right_int };
+		case OP_SHL:     if (right_int >= 0 && right_int < 128) return { .kind = INTEGER, .integer = left_int << right_int };
+		case OP_SHR:     if (right_int >= 0 && right_int < 128) return { .kind = INTEGER, .integer = left_int >> right_int };
+		case OP_BIT_AND: return { .kind = INTEGER, .integer = left_int & right_int };
+		case OP_BIT_OR:  return { .kind = INTEGER, .integer = left_int | right_int };
+		case OP_BIT_XOR: return { .kind = INTEGER, .integer = left_int ^ right_int };
+		default:         break;
+	}
+	return compared(be.op, left_int, right_int);
+}
+
+<*
+ The result of `left op right`, for `<`, `<=`, `>` and `>=`.
+ @return? NOT_FOUND
+*>
+macro CtValue? compared(OperatorKind op, left, right) @local
+{
+	switch (op)
+	{
+		case OP_LT: return { .kind = BOOLEAN, .boolean = left < right };
+		case OP_LE: return { .kind = BOOLEAN, .boolean = left <= right };
+		case OP_GT: return { .kind = BOOLEAN, .boolean = left > right };
+		case OP_GE: return { .kind = BOOLEAN, .boolean = left >= right };
+		default:    return NOT_FOUND~;
 	}
 }
 
 <*
- What the macro `call` invokes returns, its `$` parameters bound to the call's arguments.
+ The value of `expr` in a comparison with `other`. When `other` is an enum value, a bare name is looked up in that enum.
+ It is taken as is when the enum has no declaration, like `TypeKind` without the standard library.
+ @return? NOT_FOUND
+*>
+fn CtValue? CtEvaluator.value_beside(&self, Node* expr, CtValue other)
+{
+	if (other.kind == NAME && expr && expr.kind == IDENT_EXPR && !@ok(expr.as(IdentExpr).path_expr.get()))
+	{
+		String name = expr.as(IdentExpr).ident.text;
+		bool is_value = @ok(enum_member(self.context, self.sf, other.type, name, expr.range.start)) || !@ok(decl_of(self.context, other.type));
+		if (is_value) return { .kind = NAME, .type = other.type, .text = name };
+	}
+	return self.value(expr);
+}
+
+<*
+ What the macro `call` invokes returns. c3c gives a macro a value at compile time when it takes nothing at run time.
  @param [&in] call
  @return? NOT_FOUND
 *>
@@ -340,22 +490,17 @@ fn CtValue? CtEvaluator.call(&self, CallExpr* call)
 {
 	CallTarget target = call_target(self.context, self.sf, call);
 	if (!target.decl || target.decl.kind != MACRO_DECL) return NOT_FOUND~;
-	MacroDecl* mac = target.decl.as(MacroDecl);
-	if (call.args.len != mac.params.len) return NOT_FOUND~;
-	// `CtValue` holds an `int128`, aligned beyond a plain allocation.
-	CtValue[] args = alloc::new_array_aligned(tmem, CtValue, mac.params.len);
-	foreach (idx, param : mac.params)
+	foreach (param : target.params)
 	{
-		// Only compile-time parameters are known in the body.
-		if (!param || param.kind != VAR_DECL || !param.as(VarDecl).name.text().starts_with("$")) return NOT_FOUND~;
-		args[idx] = self.value(call.args[idx])!;
+		if (!param || param.kind != VAR_DECL) return NOT_FOUND~;
+		if (param.as(VarDecl).var_kind == VAR_PARAM && !takes_code_list(param)) return NOT_FOUND~;
 	}
-	CtEvaluator body = {
-		.context = self.context, .sf = source_file::file_of(self.context, target.decl)!, .params = mac.params, .args = args, .varies = self.varies,
-		.depth = self.depth + 1
-	};
+	Node* body = (target.decl.as(MacroDecl).body.get() ?? NOT_FOUND~)!;
+	CtEvaluator inner = { .context = self.context, .sf = source_file::file_of(self.context, target.decl)! };
+	Expansion expansion = expansion_of(self.context, self.sf, call, &target, call.range.start);
 	// A macro returning nothing has no value.
-	return body.returned((mac.body.get() ?? NOT_FOUND~)!) ?? NOT_FOUND~;
+	expansion.@follow(self.context) { return inner.returned(body) ?? NOT_FOUND~; };
+	return NOT_FOUND~;
 }
 
 <* A compile-time statement that returns nothing, which leaves the search to the next one. *>
@@ -376,12 +521,10 @@ fn CtValue? CtEvaluator.returned(&self, Node* stmt)
 		case COMPOUND_STMT:
 			return self.returned_from(stmt.as(CompoundStmt).statements);
 		case CT_IF_STMT:
-			CtIfStmt* ct_if = stmt.as(CtIfStmt);
-			CtValue cond    = self.value(ct_if.expr)!;
-			if (cond.kind != BOOLEAN) return NOT_FOUND~;
-			return self.returned_from(cond.boolean ? ct_if.then_stmts : ct_if.else_stmts);
 		case CT_SWITCH_STMT:
-			return self.switched(stmt.as(CtSwitchStmt));
+			return self.returned_from(branches_of(stmt)[self.branch(stmt)!]);
+		case VAR_DECL:
+			return stmt.as(VarDecl).name.text().starts_with("$") ? NO_RETURN~ : NOT_FOUND~;
 		default:
 			return NOT_FOUND~;
 	}
@@ -406,71 +549,69 @@ fn CtValue? CtEvaluator.returned_from(&self, NodeArray stmts)
 }
 
 <*
- What the `$switch` returns: the body of its first case equal to its value, or of the first true case
- when it has no value; an empty case takes the next body, and `$default` any value.
- @param [&in] sw
- @return? NO_RETURN, NOT_FOUND
+ Which of the `branches_of` the `$if` or `$switch` `stmt` it compiles to: that of the first case the value, `true` when
+ there is none, is equal to, of the type it is or a range it is in.
+ @param [&in] stmt
+ @return? NOT_FOUND
 *>
-fn CtValue? CtEvaluator.switched(&self, CtSwitchStmt* sw)
+fn sz? CtEvaluator.branch(&self, Node* stmt)
 {
-	Node*? cond = sw.cond.get();
-	CtValue subject;
-	if (try cond) subject = self.value(cond)!;
-	bool matched;
-	foreach (case_node : sw.cases)
+	if (stmt.kind == CT_IF_STMT)
 	{
-		if (!case_node) return NOT_FOUND~;
-		Node* body;
-		switch (case_node.kind)
-		{
-			case CASE_STMT:
-				CaseStmt* cs = case_node.as(CaseStmt);
-				if (!matched)
-				{
-					if (@ok(cs.to_expr.get())) return NOT_FOUND~;
-					CtValue value = self.value(cs.expr)!;
-					if (@ok(cond))
-					{
-						matched = self.binary_values(subject, value)!.boolean;
-					}
-					else
-					{
-						if (value.kind != BOOLEAN) return NOT_FOUND~;
-						matched = value.boolean;
-					}
-				}
-				body = cs.body;
-			case DEFAULT_STMT:
-				matched = true;
-				body = case_node.as(DefaultStmt).body;
-			default:
-				return NOT_FOUND~;
-		}
-		if (!matched) continue;
-		if (body.kind == COMPOUND_STMT && !body.as(CompoundStmt).statements.len) continue;
-		return self.returned(body);
+		return self.value(stmt.as(CtIfStmt).expr).as_bool()! ? 0 : 1;
 	}
-	return NO_RETURN~;
+	CtSwitchStmt* choice = stmt.as(CtSwitchStmt);
+	CtValue subject = { .kind = BOOLEAN, .boolean = true };
+	if (try condition = choice.cond.get()) subject = self.value(condition)!;
+	foreach (idx, each : choice.cases)
+	{
+		if (!each || (each.kind != CASE_STMT && each.kind != DEFAULT_STMT)) return NOT_FOUND~;
+		if (each.kind == DEFAULT_STMT) return idx;
+		CtValue value = self.value_beside(each.as(CaseStmt).expr, subject)!;
+		if (try last = each.as(CaseStmt).to_expr.get())
+		{
+			CtValue end = self.value(last)!;
+			if (subject.kind != INTEGER || value.kind != INTEGER || end.kind != INTEGER) return NOT_FOUND~;
+			if (subject.integer >= value.integer && subject.integer <= end.integer) return idx;
+			continue;
+		}
+		if (try type = subject.named_type())
+		{
+			Type* wanted = value.named_type()!;
+			if (!type || !wanted) return NOT_FOUND~;
+			// A type also matches the case of a type it embeds.
+			for (int depth = 0; type && depth < MAX_ALIAS_DEPTH; type = parent_type(self.context, canonical(self.context, type)), depth++)
+			{
+				if (same_type(self.context, type, wanted)) return idx;
+			}
+			continue;
+		}
+		if (self.equals(subject, value)!) return idx;
+	}
+	return choice.cases.len;
 }
 
 <*
- Whether `left` equals `right`, as a `$case` compares them.
+ Whether `left == right`.
  @return? NOT_FOUND
 *>
-fn CtValue? CtEvaluator.binary_values(&self, CtValue left, CtValue right)
+fn bool? CtEvaluator.equals(&self, CtValue left, CtValue right)
 {
 	// A type equals its typeid; one not known equals nothing known.
 	if (try left_type = left.named_type())
 	{
 		Type* right_type = right.named_type()!;
 		if (!left_type || !right_type) return NOT_FOUND~;
-		return { .kind = BOOLEAN, .boolean = same_type(self.context, left_type, right_type) };
+		return same_type(self.context, left_type, right_type);
 	}
+	if (left.kind == REAL || right.kind == REAL) return left.as_real()! == right.as_real()!;
 	if (left.kind != right.kind) return NOT_FOUND~;
 	switch (left.kind)
 	{
-		case INTEGER: return { .kind = BOOLEAN, .boolean = left.integer == right.integer };
-		case BOOLEAN: return { .kind = BOOLEAN, .boolean = left.boolean == right.boolean };
+		case INTEGER: return left.integer == right.integer;
+		case BOOLEAN: return left.boolean == right.boolean;
+		case NAME:
+		case STRING:  return left.text == right.text;
 		default:      return NOT_FOUND~;
 	}
 }
@@ -571,8 +712,9 @@ fn CtValue? CtEvaluator.property(&self, CtValue value, String name, AccessKind a
 	switch (value.kind)
 	{
 		case TYPE:
-			if (access != STATIC) return NOT_FOUND~;
-			return self.type_property(value.type, TypeProperty::lookup_field(name, name)!, loc);
+			if (access == STATIC) return self.type_property(value.type, TypeProperty::lookup_field(name, name)!, loc);
+			enum_member(self.context, self.sf, value.type, name, loc)!;
+			return { .kind = NAME, .type = value.type, .text = name };
 		case TYPEID:
 			TypeProperty prop = TypeProperty::lookup_field(name, name)!;
 			if (access != INSTANCE || prop == TYPEID) return NOT_FOUND~;
@@ -599,7 +741,8 @@ fn CtValue? CtEvaluator.type_property(&self, Type* type, TypeProperty prop, Loca
 	List{TypeProperty} props;
 	props.tinit();
 	type_properties(self.context, self.sf, type, &props);
-	if (!props.contains(prop)) return NOT_FOUND~;
+	// `parent` works on every type, but `type_properties` leaves it out where it is always `void`.
+	if (prop != PARENT && !props.contains(prop)) return NOT_FOUND~;
 	Lookup* lookup = &self.context.lookup;
 	Type* flat = canonical(self.context, type);
 	switch (prop)
@@ -612,6 +755,7 @@ fn CtValue? CtEvaluator.type_property(&self, Type* type, TypeProperty prop, Loca
 			if (flat && flat.kind == TYPE_POINTER) flat = flat.inner;
 			return { .kind = TYPEID, .type = flat && flat.kind == TYPE_FUNCTION ? flat.inner : null };
 		case PARENT:
+			return { .kind = TYPEID, .type = flat ? parent_type(self.context, flat) ?: lookup.builtin(VOID) : null };
 		case PARAM_STRUCT:
 			return { .kind = TYPEID };
 		case MEMBERS:
@@ -668,7 +812,9 @@ fn CtValue? CtEvaluator.type_property(&self, Type* type, TypeProperty prop, Loca
 		case GENERIC_QNAME:
 			return { .kind = VALUE, .type = lookup.string };
 		case KIND:
-			return { .kind = VALUE, .type = named_type(self.context, self.sf, loc, "TypeKind") };
+			Type* kinds = named_type(self.context, self.sf, loc, "TypeKind");
+			if (try kind = type_kind_name(self.context, type)) return { .kind = NAME, .type = kinds, .text = kind };
+			return { .kind = VALUE, .type = kinds };
 		case GET_TAG:
 		case HAS_TAG:
 		case IS_GENERIC:
@@ -757,7 +903,7 @@ fn CtValue? CtEvaluator.reflect_property(&self, CtSymbol symbol, ReflectProperty
  and a parameter of a macro may be an untyped one when any is.
  @return? NOT_FOUND
 *>
-fn CtValue? CtEvaluator.entry(&self, CtList list, int128 index)
+fn CtValue? CtEvaluator.entry(&self, CtList list, sz index)
 {
 	switch (list.entry)
 	{
@@ -766,14 +912,16 @@ fn CtValue? CtEvaluator.entry(&self, CtList list, int128 index)
 		case TYPEID:
 			Type* instance = list.owner;
 			bool known = instance && index >= 0 && index < instance.args.len;
-			return { .kind = TYPEID, .type = known ? instance.args[(sz)index] : null };
+			return { .kind = TYPEID, .type = known ? instance.args[index] : null };
 		case MEMBER:
 			Node* owner = decl_of(self.context, canonical(self.context, list.owner), self.sf) ?? null;
 			bool is_struct = owner && owner.kind == STRUCT_DECL;
 			CtSymbol member = { .target = is_struct && owner.as(StructDecl).is_bitstruct ? BITFIELD_OF_TYPE : MEMBER_OF_TYPE };
-			if (is_struct && index >= 0 && index < owner.as(StructDecl).fields.len)
+			List{Node*} members;
+			if (is_struct) members = cursor::struct_members(owner.as(StructDecl));
+			if (index >= 0 && index < members.len())
 			{
-				member.decl = owner.as(StructDecl).fields[(sz)index];
+				member.decl = members[index];
 				member.type = type_of_symbol(self.context, self.sf, member.decl);
 			}
 			return { .kind = SYMBOL, .symbol = member };
@@ -784,7 +932,7 @@ fn CtValue? CtEvaluator.entry(&self, CtList list, int128 index)
 			{
 				Type* function = canonical(self.context, list.owner);
 				if (function && function.kind == TYPE_POINTER) function = function.inner;
-				if (function && function.kind == TYPE_FUNCTION && index >= 0 && index < function.args.len) param.type = function.args[(sz)index];
+				if (function && function.kind == TYPE_FUNCTION && index >= 0 && index < function.args.len) param.type = function.args[index];
 				return { .kind = SYMBOL, .symbol = param };
 			}
 			NodeArray params = callable.kind == FN_DECL ? callable.as(FnDecl).params : callable.as(MacroDecl).params;
@@ -797,7 +945,7 @@ fn CtValue? CtEvaluator.entry(&self, CtList list, int128 index)
 				}
 				return { .kind = SYMBOL, .symbol = param };
 			}
-			Node* chosen = params[(sz)index];
+			Node* chosen = params[index];
 			if (!chosen || chosen.kind != VAR_DECL) return { .kind = SYMBOL, .symbol = param };
 			param.decl = chosen;
 			Node*? written = chosen.as(VarDecl).type.get();
@@ -822,7 +970,7 @@ fn sz? CtEvaluator.list_len(&self, CtList list)
 		case MEMBER:
 			Node* owner = decl_of(self.context, canonical(self.context, list.owner), self.sf)!;
 			if (owner.kind != STRUCT_DECL) return NOT_FOUND~;
-			return owner.as(StructDecl).fields.len;
+			return cursor::struct_members(owner.as(StructDecl)).len();
 		case PARAM:
 			if (list.decl && list.decl.kind == FN_DECL) return list.decl.as(FnDecl).params.len;
 			if (list.decl && list.decl.kind == MACRO_DECL) return list.decl.as(MacroDecl).params.len;
@@ -984,57 +1132,21 @@ fn void decl_properties(AnalyzerContext* context, Node* decl, List{TypeProperty}
 }
 
 <*
- The value of the target constant `$$name` for `target`, when known.
+ The value of `constant` for `target`, when known: the bits of a C type or a pointer.
  @return? NOT_FOUND
 *>
-fn CtValue? target_constant(Target target, String name) @local
+fn CtValue? target_constant(Target target, BuiltinConstant constant) @local
 {
-	switch (name)
+	bool is_small = target.os == OsType.UNKNOWN && (target.arch == ArchType.MSP430 || target.arch == ArchType.AVR);
+	int bits;
+	switch (constant)
 	{
-		case "C_SHORT_SIZE":     return { .kind = INTEGER, .integer = c_type_bits(target, SHORT)! };
-		case "C_INT_SIZE":       return { .kind = INTEGER, .integer = c_type_bits(target, INT)! };
-		case "C_LONG_SIZE":      return { .kind = INTEGER, .integer = c_type_bits(target, LONG)! };
-		case "C_LONG_LONG_SIZE": return { .kind = INTEGER, .integer = c_type_bits(target, LONG_LONG)! };
-		case "POINTER_SIZE":
-			int bits = arch::ptr_size(target.os, target.arch) * 8;
-			if (!bits) return NOT_FOUND~;
-			return { .kind = INTEGER, .integer = bits };
-		default: return NOT_FOUND~;
+		case C_SHORT_SIZE:     bits = 16;
+		case C_INT_SIZE:       bits = is_small ? 16 : 32;
+		case C_LONG_SIZE:      bits = is_small || target.os == OsType.WIN32 ? 32 : arch::ptr_size(target.os, target.arch) * 8;
+		case C_LONG_LONG_SIZE: bits = 64;
+		case POINTER_SIZE:     bits = arch::ptr_size(target.os, target.arch) * 8;
+		default:               break;
 	}
-}
-
-enum CType : char
-{
-	SHORT,
-	INT,
-	LONG,
-	LONG_LONG,
-}
-
-<*
- Bits of the C type `type` on `target`; unknown for a `long` on an unsupported architecture.
- @return? NOT_FOUND
-*>
-fn int? c_type_bits(Target target, CType type) @local
-{
-	if (target.os == OsType.UNKNOWN && (target.arch == ArchType.MSP430 || target.arch == ArchType.AVR))
-	{
-		switch (type)
-		{
-			case SHORT:
-			case INT:       return 16;
-			case LONG:      return 32;
-			case LONG_LONG: return 64;
-		}
-	}
-	switch (type)
-	{
-		case SHORT: return 16;
-		case INT:   return 32;
-		case LONG:
-			if (target.os == OsType.WIN32) return 32;
-			int bits = arch::ptr_size(target.os, target.arch) * 8;
-			return bits ?: NOT_FOUND~;
-		case LONG_LONG: return 64;
-	}
+	return bits ? { .kind = INTEGER, .integer = bits } : NOT_FOUND~;
 }

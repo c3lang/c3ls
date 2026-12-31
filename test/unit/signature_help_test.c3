@@ -229,3 +229,18 @@ fn void test_signature_help_through_alias()
 	assert(res.signatures.len == 1);
 	assert(res.signatures[0].label.contains("leaf"));
 }
+
+fn void signature_help_stays_while_the_call_is_unfinished()
+{
+	foreach (code : (String[]){ "take(1, |", "take(1, |\n}\n", "take(1, |\n\tint x;\n}\n", "take(1,  |);\n}\n" })
+	{
+		MarkedSource source = marked_source_fixture::parse(string::tformat("module t;\nfn void take(int a, int b) {}\nfn void f()\n{\n\t%s", code));
+		LspProject proj;
+		proj.init(mem);
+		defer proj.free();
+		proj.workspace.process_file("/virtual/unfinished_call.c3", source.text);
+		SignatureHelpResult help = signature_help::signature_help(&proj, uri::from_file_path(tmem, "/virtual/unfinished_call.c3"), source.at)!!;
+		assert(help.signatures.len == 1, "%s", code);
+		assert(help.activeParameter == 1, "%s", code);
+	}
+}

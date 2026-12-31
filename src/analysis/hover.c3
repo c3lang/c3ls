@@ -275,14 +275,11 @@ fn String? code_hover(LspProject* project, SourceFile* sf, Location loc) @local
 			}
 			if (acc.access_kind == INSTANCE)
 			{
-				if (try property = ValueProperty::lookup_field(name, mem_name))
+				Member? member = query::find_member(actx, query::type_of(actx, sf, acc.left, loc), mem_name, sf, loc);
+				if (try member && member.builtin)
 				{
-					Type* recv_type = query::type_of(actx, sf, acc.left, loc);
-					if (Type* type = query::value_property_type(actx, sf, recv_type, property)) return string::tformat("```c3\n%s %s\n```\n\n%s", type, property.name, property.doc);
-				}
-				if (query::is_swizzle(mem_name))
-				{
-					if (Type* type = query::member_type(actx, sf, query::type_of(actx, sf, acc.left, loc), mem_name, loc)) return string::tformat("```c3\n%s %s\n```", type, mem_name);
+					String doc = ValueProperty::lookup_field(name, mem_name).doc ?? "";
+					return string::tformat("```c3\n%s %s\n```%s%s", member.builtin, mem_name, doc ? "\n\n" : "", doc);
 				}
 			}
 		}

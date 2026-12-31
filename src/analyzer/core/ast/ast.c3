@@ -76,6 +76,19 @@ fn NullableNode Node.fn_body(&self)
 	}
 }
 
+<*
+ The type a method is declared on; null when `node` is not a method.
+*>
+fn NullableNode Node.receiver_type(&self)
+{
+	switch (self.kind)
+	{
+		case FN_DECL: return self.as(FnDecl).associated_type;
+		case MACRO_DECL: return self.as(MacroDecl).associated_type;
+		default: return {};
+	}
+}
+
 struct Ast
 {
 	uint file_id;

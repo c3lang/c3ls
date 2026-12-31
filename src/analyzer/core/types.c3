@@ -4,6 +4,7 @@ import std::collections, std::io;
 import std::core::mem::allocators;
 
 import analyzer::lexer;
+import analyzer::sema::query;
 
 struct SourceFile
 {
@@ -81,6 +82,13 @@ struct AnalyzerContext
 	Target target;
 	<* Features enabled for `target`, which `@feat` conditions are evaluated against. *>
 	String[] features;
+	<* The macro call or generic instance names are currently resolved in; null outside of any. *>
+	Expansion* expansion;
+	<* Current nesting of expansions, and how many ran since the outermost one started. *>
+	int follow_depth;
+	int followed;
+	<* Expressions already typed by the running `type_of`; null when none runs. An `expansion` has its own. *>
+	List{TypedNode}* typed;
 	int error_count;
 }
 
@@ -94,6 +102,8 @@ struct ParseContext
 	Node* contract;
 	Token current;
 	int pos;
+	<* Token position where something was last missing. A node ending there is unfinished. *>
+	int open_pos;
 	Visibility current_section_visibility;
 	<* Generic parameters of the current module section, or its `<.name>`; null when it has neither. *>
 	Node* section_generics;

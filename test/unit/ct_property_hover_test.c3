@@ -1,7 +1,7 @@
 module lsp::ct_property_hover_test;
 import lsp, uri;
 
-const String SOURCE = "module t;\nimport std::io;\nstruct Point { int x; int y; }\nbitstruct Header : short { int mode : 0..3; bool flag : 4; }\nenum Status : int { IDLE, RUNNING, FINISHED }\nstruct Box <Type> { Type value; }\nalias Cb = fn int(int a, double b);\nmacro int mac(int a, $b) => a;\nfn int Point.get_x(&self) => self.x;\nfn void main()\n{\n%s\n}\n";
+const String SOURCE = "module t;\nimport std::io;\nstruct Point { int x; int y; } struct Pair { int left, right; char kind; }\nbitstruct Header : short { int mode : 0..3; bool flag : 4; }\nenum Status : int { IDLE, RUNNING, FINISHED }\nstruct Box <Type> { Type value; }\nalias Cb = fn int(int a, double b);\nmacro int mac(int a, $b) => a;\nfn int Point.get_x(&self) => self.x;\nfn void main()\n{\n%s\n}\n";
 
 <*
  The value hover shows on the last property of `expr`, written as `io::printn(<expr>);`, as c3c prints it.
@@ -32,6 +32,8 @@ fn void chained_properties_show_the_value_c3c_gives() @test
 		{ "$reflect(Point.y).name", "\"y\"" },
 		{ "Point::members.len", "2" },
 		{ "Point::members[1].name", "\"y\"" },
+		{ "Pair::members.len", "3" },
+		{ "Pair::members[1].name", "\"right\"" },
 		{ "Cb::params.len", "2" },
 		{ "Box{int}::generic_args.len", "1" },
 		{ "$reflect(Header.mode).bitoffset", "0" },

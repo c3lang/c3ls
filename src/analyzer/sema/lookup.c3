@@ -120,6 +120,12 @@ fn Type* Lookup.array_of(&self, Type* element, String len) => self.derive(TYPE_A
 fn Type* Lookup.vector_of(&self, Type* element, String len) => self.derive(TYPE_VECTOR, element, len, {}, false);
 
 <*
+ The array or vector `type`, with its length changed to `len`.
+ @param [&in] type
+*>
+fn Type* Lookup.with_len(&self, Type* type, String len) => self.derive(type.kind, type.inner, len, {}, false);
+
+<*
  The instance of the generic type `generic` with `args`.
  @param [&inout] generic
 *>

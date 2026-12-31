@@ -24,10 +24,13 @@ fn ContextScope ContextScope.with_only_flags(&self, ParseFlags flags)
 	};
 }
 
-fn bool is_token_start_of_decl(TokenKind kind)
+fn bool at_start_of_decl(ParseContext* ctx)
 {
-	switch (kind)
+	switch (ctx.current.kind)
 	{
+		case IDENT:
+			// `excuse NAME` declares a fault; any other `excuse` is a plain name.
+			return ctx.peek(1).kind == CONST_IDENT && ctx.current.value() == Keyword.EXCUSE.name;
 		case DOCS_START:
 		case INTERFACE:
 		case MODULE:
@@ -179,7 +182,7 @@ fn void skip_until(ParseContext* ctx, TokenKind[] targets)
 			{
 				if (ctx.is(target)) return;
 			}
-			if (is_token_start_of_decl(ctx.current.kind)) return;
+			if (at_start_of_decl(ctx)) return;
 		}
 
 		if (brace_depth < 0) return;
@@ -196,7 +199,7 @@ enum SyncTarget
 
 fn void synchronize(ParseContext* ctx, SyncTarget target)
 {
-	if (target == DECLARATION && is_token_start_of_decl(ctx.current.kind)) return;
+	if (target == DECLARATION && at_start_of_decl(ctx)) return;
 	if (!ctx.eof()) advance(ctx);
 
 	while (!ctx.eof())
@@ -210,9 +213,9 @@ fn void synchronize(ParseContext* ctx, SyncTarget target)
 		switch (target)
 		{
 			case DECLARATION:
-				if (is_token_start_of_decl(ctx.current.kind)) return;
+				if (at_start_of_decl(ctx)) return;
 			case STATEMENT:
-				if (is_token_start_of_decl(ctx.current.kind) || is_token_start_of_stmt(ctx.current.kind)) return;
+				if (at_start_of_decl(ctx) || is_token_start_of_stmt(ctx.current.kind)) return;
 		}
 
 		advance(ctx);
@@ -309,13 +312,27 @@ fn void advance(ParseContext* ctx, int len = 1)
 }
 
 <*
- Where a missing token is reported: right after the previous token, as c3c does.
+ Where a missing token is reported: right after the previous token, as c3c does. What lacks it is left open.
 *>
 fn Range ParseContext.missing_token_range(&self)
 {
+	self.open_pos = self.pos;
 	if (self.pos == 0) return self.current.range();
 	Location end = self.peek(-1).end();
 	return { end, end };
+}
+
+<*
+ End of a node that stops before the current token. Normally that is the end of the previous token, but an
+ unfinished node extends to the line of the current token, or past the end of the file.
+*>
+fn Location ParseContext.node_end(&self)
+{
+	Location end = self.peek(-1).end();
+	if (self.open_pos != self.pos) return end;
+	Location next = self.current.start;
+	if (self.current.is_eof()) return { next.line + 1, 0 };
+	return next.line > end.line ? { next.line, 0 } : end;
 }
 
 <*
@@ -433,9 +450,13 @@ fn void update_section_visibility(ParseContext* ctx, ModuleDecl* md)
 	ctx.current_section_visibility = sec_vis;
 }
 
+<*
+ Gives `node` the visibility of its module section, unless its attributes set one. Methods are skipped, as they are
+ visible wherever their type is, and so are module aliases, which are never visible outside.
+*>
 fn void apply_section_visibility_default(ParseContext* ctx, Node* node)
 {
-	if (!node || ctx.current_section_visibility == Visibility.PUBLIC) return;
+	if (!node || is_method(node) || ctx.current_section_visibility == Visibility.PUBLIC) return;
 	if (node.kind == ALIAS_DECL && node.as(AliasDecl).alias_kind == MODULE_ALIAS) return;
 
 	bool has_explicit_vis = false;
@@ -473,6 +494,13 @@ fn Node* parse_top_level_statement(ParseContext* ctx)
 		.ctx = ctx
 	};
 	Location decl_start = ctx.current.start;
+
+	// `excuse` is a keyword only where a declaration starts; elsewhere it is a name.
+	if (ctx.is(IDENT) && ctx.current.value() == Keyword.EXCUSE.name)
+	{
+		ctx.lexer.tokens[ctx.pos].kind = FAULTDEF;
+		ctx.current.kind = FAULTDEF;
+	}
 
 	while (true)
 	{
@@ -573,7 +601,7 @@ fn Node* parse_top_level_statement(ParseContext* ctx)
 			Range start = ctx.peek(0).range();
 			Node* stmt = parse_ct_assert_stmt(scope);
 			node = ctx.ast.alloc_node(CtAssertDecl, start);
-			node.range.end = ctx.peek(-1).end();
+			node.range.end = ctx.node_end();
 			CtAssertDecl* ctassert = node.as(CtAssertDecl);
 			ctassert.stmt = stmt;
 		case CT_ECHO:
@@ -588,7 +616,7 @@ fn Node* parse_top_level_statement(ParseContext* ctx)
 			include.args = parse_arg_list(scope);
 			expect(ctx, include, RPAREN);
 			expect(ctx, include, EOS);
-			include.range.end = ctx.peek(-1).end();
+			include.range.end = ctx.node_end();
 			node = include;
 		default:
 			diagnostics::error(ctx.context, ctx.current.range(), "Expected the start of a global declaration here");

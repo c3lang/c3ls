@@ -32,6 +32,15 @@ fn void label_missing_colon() @test
 	}
 }
 
+fn void missing_initializer_value_is_the_only_error() @test
+{
+	foreach (list : (String[]){ "{ , 1 }", "{ 1, , 2 }" })
+	{
+		Diag[] errs = diag_capture::errors_for(string::tformat("module t;\nfn void f()\n{\n\tint[2] x = %s;\n\tint y = x[0];\n}\n", list));
+		assert(errs.len == 1, "%s: %s", list, errs);
+	}
+}
+
 fn void unterminated_string_ends_at_line_end() @test
 {
 	String src = "module mytmp;\nfn void f(String s) {}\nfn void main()\n{\n\tf(\"Hello World!);\n\tString name = \"Stefanos\";\n\tf(name);\n}\n";
@@ -176,7 +185,7 @@ fn void bitstruct_member_attributes_after_name_and_range() @test
 
 fn void asm_attributes_accepted() @test
 {
-	String src = "module t;\nfn void main()\n{\n\tasm @align { nop; }\n\tasm @pure { nop; }\n\tasm @pure @align { nop; }\n\tasm(\"nop\") @align;\n\tasm(\"nop\") @pure @align;\n\tasm(\"nop\");\n}\n";
+	String src = "module t;\nfn void main()\n{\n\tasm @align { nop; }\n\tasm @pure { nop; }\n\tasm @pure @align { nop; }\n\tasm(\"nop\") @align;\n\tasm(\"nop\") @pure @align;\n\tasm(\"nop\");\n\tasm @clobber($rbx, $r12) @clobber($r13) @pure { nop; }\n\tasm(\"nop\") @clobber($rbx) @align;\n}\n";
 	Diag[] errs = diag_capture::errors_for(src);
 	assert(errs.len == 0, "%s", errs.len ? errs[0].message : "");
 }
@@ -188,14 +197,22 @@ fn void asm_attributes_rejected_like_c3c() @test
 		"module t;\nfn void main() { asm(\"nop\") @pure @pure; }\n",
 		"module t;\nfn void main() { asm @pure (\"nop\"); }\n",
 		"module t;\nfn void main() { asm(\"nop\") @inline; }\n",
+		"module t;\nfn void main() { asm @clobber { nop; } }\n",
+		"module t;\nfn void main() { asm @clobber($rbx { nop; } }\n",
+		"module t;\nfn void main() { asm @clobber(rbx) { nop; } }\n",
+		"module t;\nfn void main() { asm @clobber($rbx) (\"nop\"); }\n",
 	};
 	String[] messages = {
-		"Only '@pure' and '@align' attributes are allowed.",
+		"Only '@pure', '@align' and '@clobber' attributes are allowed.",
 		"'@pure' should only appear once.",
 		"Expected '{' after the attribute.",
-		"Only '@pure' and '@align' attributes are allowed.",
+		"Only '@pure', '@align' and '@clobber' attributes are allowed.",
+		"Expected a list of registers, like '($foo, $bar)'.",
+		"Expected ')' after the registers.",
+		"Expected a valid register name.",
+		"Expected '{' after the attribute.",
 	};
-	Location[] starts = { { 1, 21 }, { 1, 34 }, { 1, 27 }, { 1, 28 } };
+	Location[] starts = { { 1, 21 }, { 1, 34 }, { 1, 27 }, { 1, 28 }, { 1, 30 }, { 1, 35 }, { 1, 30 }, { 1, 36 } };
 	foreach (i, src : sources)
 	{
 		Diag[] errs = diag_capture::errors_for(src);
@@ -281,4 +298,22 @@ fn void initializer_list_stops_at_stray_closer() @test
 	test::eq(errs[0].message, "An expression was expected.");
 	test::eq(errs[0].range.start.line, 4);
 	test::eq(errs[0].range.start.column, 12);
+}
+
+fn void embed_takes_a_path_and_a_limit() @test
+{
+	assert(!diag_capture::errors_for("module t;\nchar[] all = $embed(\"file\");\nchar[] some = $embed(\"file\", 2 + 2);\n").len);
+	foreach (args : (String[]){ "", "()", "(\"file\", 1, 2)", "(\"file\",)" })
+	{
+		assert(diag_capture::errors_for(string::tformat("module t;\nchar[] all = $embed%s;\n", args)).len, "$embed%s is accepted", args);
+	}
+}
+
+fn void a_missing_contract_modifier_is_reported() @test
+{
+	foreach (written : (String[]){ "[", "[&", "[foo] a\n*>", "[] a\n*>", "[IN] a\n*>" })
+	{
+		Diag[] errs = diag_capture::errors_for(string::tformat("module t;\n<*\n @param %s", written));
+		assert(errs.len && errs[0].message == "Expected 'in', 'out', 'inout', 'own', 'drop', or 'init'", "%s: %s", written, errs.len ? errs[0].message : "no error");
+	}
 }
