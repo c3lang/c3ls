@@ -89,15 +89,16 @@ struct LspErrorResponse
 	LspResponseError error;
 }
 
+const int METHOD_NOT_FOUND = -32601;
 const int REQUEST_CANCELLED = -32800;
 
 <*
- Answers `message` with the RequestCancelled error, which a request the client cancelled still needs.
+ Answers a request with an error. A cancelled or unsupported one still needs an answer.
  @param [&in] message
 *>
-fn void respond_cancelled(LspMessage* message)
+fn void respond_error(LspMessage* message, int code, String text)
 {
-	LspErrorResponse resp = { .jsonrpc = message.rpc, .id = message.id, .error = { REQUEST_CANCELLED, "Request cancelled" } };
+	LspErrorResponse resp = { .jsonrpc = message.rpc, .id = message.id, .error = { code, text } };
 	io_handler::write(translator::encode(resp, tmem));
 }
 
@@ -398,7 +399,7 @@ fn void process_batch(LspMessage[] batch)
 		message.started = clock::now();
 		if (message.id && is_cancelled_in(batch, message.id))
 		{
-			respond_cancelled(message);
+			respond_error(message, REQUEST_CANCELLED, "Request cancelled");
 			continue;
 		}
 		if (is_superseded_in(batch, idx))
@@ -523,41 +524,12 @@ fn void? route(LspMessage* message) @local
 			log::info("Exit notification received. Terminating process.");
 			running = false;
 		case SET_TRACE:
-			break;
-		case UNKNOWN:
-		case WILL_SAVE:
-		case WILL_SAVE_WAIT:
-		case ON_TYPE_FORMAT:
-		case CODE_LENS:
-		case CODE_LENS_RESOLVE:
-		case INLAY_HINT_RESOLVE:
-		case DIAGNOSTIC:
-		case SEM_TOKENS_RANGE:
-		case SEM_TOKENS_DELTA:
-		case LINKED_EDITING:
-		case MONIKER:
-		case PUB_DIAG:
-		case SHOW_MESSAGE:
-		case LOG_MESSAGE:
-		case SHOW_MSG_REQUEST:
-		case SHOW_DOCUMENT:
-		case WDP_CREATE:
-		case WDP_CANCEL:
-		case WS_CHANGE_CONFIG:
-		case WS_CHANGE_FOLDERS:
-		case WS_APPLY_EDIT:
-		case WS_CONFIGURATION:
-		case WS_DIAGNOSTIC:
-		case WS_DIAG_REFRESH:
-		case WS_SEM_REFRESH:
-		case WS_CODELENS_REFRESH:
-		case WS_INLAY_REFRESH:
-		case PROGRESS:
-		case LOG_TRACE:
-			log::verbose("Unhandled LSP method: %s", message.method);
 		case CANCEL:
 			// A request is cancelled only while it waits in the same batch; one read later was already answered.
 			break;
+		default:
+			log::verbose("Unhandled LSP method: %s", message.method);
+			if (message.id) respond_error(message, METHOD_NOT_FOUND, "Method not found");
 	}
 }
 

@@ -7,7 +7,7 @@ struct LspMessage
 {
 	String rpc;
 	MessageKind method;
-	<* The request's id as sent, a number or a string; null for a notification. *>
+	<* The request's id as sent, a number or a string; null for a notification or an answer from the client. *>
 	Object* id;
 	MessageParams params;
 	Allocator allocator;
@@ -93,8 +93,11 @@ fn LspMessage? decode(Allocator allocator, String message) => @pool()
 		.rpc = (envelope.jsonrpc ?: "2.0").copy(allocator),
 		.method = lsp::message_kind_from_string(envelope.method),
 	};
-	if (envelope.id && envelope.id.is_int()) msg.id = object::new_int(allocator, envelope.id.i);
-	if (envelope.id && envelope.id.is_string()) msg.id = object::new_string(allocator, envelope.id.s);
+	if (envelope.id && envelope.method)
+	{
+		if (envelope.id.is_int()) msg.id = object::new_int(allocator, envelope.id.i);
+		if (envelope.id.is_string()) msg.id = object::new_string(allocator, envelope.id.s);
+	}
 
 	$foreach $k : MessageKind::values:
 		int $n = 0;

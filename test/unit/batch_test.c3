@@ -25,6 +25,13 @@ fn void cancel_matches_string_ids() @test
 	assert(!server::is_cancelled_in(&batch, object::new_int(tmem, 1)));
 }
 
+fn void only_requests_have_an_id() @test
+{
+	assert(decoded(`{"jsonrpc":"2.0","id":7,"method":"unknown/request"}`).id != null);
+	assert(!decoded(`{"jsonrpc":"2.0","method":"unknown/notification"}`).id);
+	assert(!decoded(`{"jsonrpc":"2.0","id":7,"result":null}`).id, "a client's answer is taken for a request");
+}
+
 fn void cancelled_reply_is_an_error() @test
 {
 	LspErrorResponse resp = { .jsonrpc = "2.0", .id = object::new_int(tmem, 7), .error = { server::REQUEST_CANCELLED, "Request cancelled" } };
