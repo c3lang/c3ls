@@ -55,7 +55,6 @@ bitstruct KeywordFlags : uint
 	bool is_expression;
 	bool is_container;
 	bool is_type_decl;
-	bool has_type_colon;
 }
 
 <*
@@ -68,19 +67,19 @@ enum Keyword : int (String name, TokenKind token, KeywordFlags flags, String sni
 	ASM        { "asm",        ASM,        { .is_statement }, "", "" },
 	ATTRDEF    { "attrdef",    ATTRDEF,    { .is_top_level }, "", "" },
 	ATTRMACRO  { "attrmacro",  ATTRDEF,    { .is_top_level }, "", "" },
-	BITSTRUCT  { "bitstruct",  BITSTRUCT,  { .is_top_level, .is_type_decl, .has_type_colon }, "", "" },
+	BITSTRUCT  { "bitstruct",  BITSTRUCT,  { .is_top_level, .is_type_decl }, "", "" },
 	BREAK      { "break",      BREAK,      { .is_statement }, "", "" },
 	CASE       { "case",       CASE,       { .is_statement }, "", "" },
 	CATCH      { "catch",      CATCH,      { .is_statement }, "", "" },
 	CONST      { "const",      CONST,      { .is_top_level, .is_statement }, "", "" },
-	CONSTDEF   { "constdef",   CONSTDEF,   { .is_top_level, .is_type_decl, .has_type_colon }, "", "" },
-	CONSTSET   { "constset",   CONSTDEF,   { .is_top_level, .is_type_decl, .has_type_colon }, "", "" },
+	CONSTDEF   { "constdef",   CONSTDEF,   { .is_top_level, .is_type_decl }, "", "" },
+	CONSTSET   { "constset",   CONSTDEF,   { .is_top_level, .is_type_decl }, "", "" },
 	CONTINUE   { "continue",   CONTINUE,   { .is_statement }, "", "" },
 	DEFAULT    { "default",    DEFAULT,    { .is_statement }, "", "" },
 	DEFER      { "defer",      DEFER,      { .is_statement }, "", "" },
 	DO         { "do",         DO,         { .is_statement }, "", "" },
 	ELSE       { "else",       ELSE,       { .is_statement }, "", "" },
-	ENUM       { "enum",       ENUM,       { .is_top_level, .is_type_decl, .has_type_colon }, "", "" },
+	ENUM       { "enum",       ENUM,       { .is_top_level, .is_type_decl }, "", "" },
 	EXCUSE     { "excuse",     IDENT,      { .is_top_level }, "", "" },
 	EXTERN     { "extern",     EXTERN,     { .is_top_level }, "", "" },
 	FALSE      { "false",      FALSE,      { .is_expression }, "", "" },
@@ -92,7 +91,7 @@ enum Keyword : int (String name, TokenKind token, KeywordFlags flags, String sni
 	IF         { "if",         IF,         { .is_statement }, "", "" },
 	INLINE     { "inline",     INLINE,     { .is_container }, "", "" },
 	IMPORT     { "import",     IMPORT,     { .is_top_level }, "", "" },
-	INTERFACE  { "interface",  INTERFACE,  { .is_top_level, .is_type_decl, .has_type_colon }, "", "" },
+	INTERFACE  { "interface",  INTERFACE,  { .is_top_level, .is_type_decl }, "", "" },
 	LENGTHOF   { "lengthof",   LENGTHOF,   { .is_statement, .is_expression }, "", "" },
 	MACRO      { "macro",      MACRO,      { .is_top_level }, "", "" },
 	MODULE     { "module",     MODULE,     { .is_top_level }, "", "module declaration" },
@@ -179,12 +178,6 @@ fn bool is_keyword(String name) => @ok(Keyword::lookup_field(name, name));
 fn bool is_type_decl_keyword(String name)
 {
 	if (try kw = Keyword::lookup_field(name, name)) return kw.flags.is_type_decl;
-	return false;
-}
-
-fn bool keyword_has_type_colon(String name)
-{
-	if (try kw = Keyword::lookup_field(name, name)) return kw.flags.has_type_colon;
 	return false;
 }
 
