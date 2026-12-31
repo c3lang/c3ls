@@ -147,11 +147,7 @@ fn Node* parse_decl_or_expr_stmt(ContextScope scope)
 	defer node.range.end = ctx.node_end();
 	node.expr_stmt = expr;
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'.");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS);
 
 	return node;
 }
@@ -176,11 +172,7 @@ fn Node* parse_decl_stmt(ContextScope scope)
 
 	Node* expr = parse_expr_resuming_with_left(scope, type, LOWEST);
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'.");
-		expr.flags.has_error = true;
-	}
+	expect(ctx, expr, EOS);
 
 	return expr;
 }
@@ -220,11 +212,7 @@ fn Node* parse_compound_stmt(ContextScope scope) => @pool()
 		}
 	}
 
-	if (!consume(ctx, RBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}'.");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RBRACE);
 
 	node.statements = alloc::clone_slice(ctx.allocator, temp_stmts.array_view());
 
@@ -354,11 +342,7 @@ fn Node* parse_case_stmt(ContextScope scope) => @pool()
 	}
 
 	int colon_line = ctx.current.start.line;
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after case expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after case expression");
 
 	node.body = parse_case_stmts(scope, colon_line);
 
@@ -386,11 +370,7 @@ fn Node* parse_default_stmt(ContextScope scope)
 	DefaultStmt* node = ctx.ast.alloc_node(DefaultStmt, start);
 	defer node.range.end = ctx.node_end();
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after default expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after default expression");
 
 	node.body = parse_case_stmts(scope, start.start.line);
 
@@ -478,19 +458,13 @@ fn Node* parse_switch_stmt(ContextScope scope) => @pool()
 	if (consume(ctx, LPAREN))
 	{
 		node.cond.set(parse_cond_expr(scope));
-		if (!consume(ctx, RPAREN))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' to close switch condition");
-			node.flags.has_error = true;
-		}
+		expect(ctx, node, RPAREN, "Expected ')' to close switch condition");
 	}
 
 	node.attributes = parse_attributes(scope, node);
 
-	if (!consume(ctx, LBRACE))
+	if (expect(ctx, node, LBRACE, "Expected '{' to start switch body").kind == ERROR)
 	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '{' to start switch body");
-		node.flags.has_error = true;
 		skip_until(ctx, { RBRACE });
 	}
 	else
@@ -501,11 +475,7 @@ fn Node* parse_switch_stmt(ContextScope scope) => @pool()
 
 		node.cases = alloc::clone_slice(ctx.allocator, bodies.array_view());
 
-		if (!consume(ctx, RBRACE))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}' to close switch body");
-			node.flags.has_error = true;
-		}
+		expect(ctx, node, RBRACE, "Expected '}' to close switch body");
 	}
 
 	return node;
@@ -526,11 +496,7 @@ fn Node* parse_return_stmt(ContextScope scope)
 		node.expr.set(parse_expr(scope));
 	}
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -552,11 +518,7 @@ fn Node* parse_ct_switch_stmt(ContextScope scope) => @pool()
 		if (cond.flags.has_error) node.flags.has_error = true;
 	}
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after $switch expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after $switch expression");
 
 	List{Node*} stmts;
 	stmts.tinit();
@@ -612,11 +574,7 @@ fn Node* parse_ct_switch_stmt(ContextScope scope) => @pool()
 		}
 	}
 
-	if (!consume(ctx, CT_ENDSWITCH))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '$endswitch' to terminate $switch");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, CT_ENDSWITCH, "Expected '$endswitch' to terminate $switch");
 
 	node.cases = alloc::clone_slice(ctx.allocator, stmts.array_view());
 
@@ -634,11 +592,7 @@ fn Node* parse_if_stmt(ContextScope scope)
 
 	parse_label(ctx, node, &node.label);
 
-	if (!consume(ctx, LPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '(' after 'if'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, LPAREN, "Expected '(' after 'if'");
 
 	node.condition = parse_cond_expr(scope);
 
@@ -647,11 +601,7 @@ fn Node* parse_if_stmt(ContextScope scope)
 		node.flags.has_error = true;
 	}
 
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' to close if-condition");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RPAREN, "Expected ')' to close if-condition");
 
 	node.then_body = parse_body(scope, "an if");
 	if (node.then_body.flags.has_error)
@@ -715,20 +665,12 @@ fn Node* parse_ct_if_stmt(ContextScope scope) => @pool()
 		node.flags.has_error = true;
 	}
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after $if expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after $if expression");
 
 	node.then_stmts = parse_ct_body(scope, node, { CT_ELSE, CT_ENDIF }, "$if");
 	if (consume(ctx, CT_ELSE)) node.else_stmts = parse_ct_body(scope, node, { CT_ENDIF }, "$else");
 
-	if (!consume(ctx, CT_ENDIF))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '$endif' to terminate $if block");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, CT_ENDIF, "Expected '$endif' to terminate $if block");
 
 	return node;
 }
@@ -761,41 +703,25 @@ fn Node* parse_for_stmt(ContextScope scope)
 
 	parse_label(ctx, node, &node.label);
 
-	if (!consume(ctx, LPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '(' after 'for'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, LPAREN, "Expected '(' after 'for'");
 
 	if (!ctx.is(EOS))
 	{
 		node.init.set(parse_expr_list(scope));
 	}
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' in for-loop header");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';' in for-loop header");
 
 	if (!ctx.is(EOS))
 	{
 		node.cond.set(parse_cond_expr(scope));
 	}
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' in for-loop header");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';' in for-loop header");
 
 	if (!ctx.is(RPAREN))
 	{
 		node.incr.set(parse_expr_list(scope));
 	}
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' to close for-loop header");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RPAREN, "Expected ')' to close for-loop header");
 
 	node.body = parse_loop_body(scope, "for");
 	if (node.body.flags.has_error) error_node(ctx, node);
@@ -821,11 +747,7 @@ fn Node* parse_ct_for_stmt(ContextScope scope) => @pool()
 		}
 		)));
 	}
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' after init expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';' after init expression");
 
 	if (!ctx.is(EOS))
 	{
@@ -835,11 +757,7 @@ fn Node* parse_ct_for_stmt(ContextScope scope) => @pool()
 		}
 		)));
 	}
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' after loop condition");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';' after loop condition");
 
 	if (!ctx.is(COLON))
 	{
@@ -849,11 +767,7 @@ fn Node* parse_ct_for_stmt(ContextScope scope) => @pool()
 		}
 		)));
 	}
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after loop update");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after loop update");
 
 	CompoundStmt* comp_node = ctx.ast.alloc_node(CompoundStmt, ctx.current.range());
 	node.body = comp_node;
@@ -861,11 +775,7 @@ fn Node* parse_ct_for_stmt(ContextScope scope) => @pool()
 	comp_node.statements = parse_ct_body(scope, node, { CT_ENDFOR }, "$for");
 
 	comp_node.range.end = ctx.node_end();
-	if (!consume(ctx, CT_ENDFOR))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '$endfor' to terminate loop");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, CT_ENDFOR, "Expected '$endfor' to terminate loop");
 
 
 	return node;
@@ -883,19 +793,11 @@ fn Node* parse_while_stmt(ContextScope scope)
 
 	parse_label(ctx, node, &node.label);
 
-	if (!consume(ctx, LPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '(' to open while header");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, LPAREN, "Expected '(' to open while header");
 
 	node.cond = parse_cond_expr(scope);
 
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' to close while header");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RPAREN, "Expected ')' to close while header");
 
 	node.body = parse_loop_body(scope, "while");
 	if (node.body.flags.has_error) error_node(ctx, node);
@@ -919,26 +821,14 @@ fn Node* parse_do_while_stmt(ContextScope scope)
 
 	if (consume(ctx, WHILE))
 	{
-		if (!consume(ctx, LPAREN))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '()' to open do header");
-			node.flags.has_error = true;
-		}
+		expect(ctx, node, LPAREN, "Expected '()' to open do header");
 
 		node.cond.set(parse_cond_expr(scope));
 
-		if (!consume(ctx, RPAREN))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' after do header");
-			node.flags.has_error = true;
-		}
+		expect(ctx, node, RPAREN, "Expected ')' after do header");
 	}
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -998,11 +888,7 @@ fn Node* parse_foreach_stmt(ContextScope scope)
 
 	parse_label(ctx, node, &node.label);
 
-	if (!consume(ctx, LPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '(' after 'foreach'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, LPAREN, "Expected '(' after 'foreach'");
 
 	Node* idx_or_variable = parse_foreach_var(scope);
 	VarDecl* var_decl = idx_or_variable.as(VarDecl);
@@ -1022,11 +908,7 @@ fn Node* parse_foreach_stmt(ContextScope scope)
 		node.value_by_ref = var_decl.var_flags.is_ref;
 	}
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' in foreach");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' in foreach");
 
 	node.enumeration = parse_expr(scope);
 	if (node.enumeration.flags.has_error)
@@ -1034,11 +916,7 @@ fn Node* parse_foreach_stmt(ContextScope scope)
 		error_node(ctx, node);
 	}
 
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' after foreach statement");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RPAREN, "Expected ')' after foreach statement");
 
 	node.body = parse_body(scope, "a foreach");
 
@@ -1073,11 +951,7 @@ fn Node* parse_ct_assert_stmt(ContextScope scope) => @pool()
 		node.args = alloc::clone_slice(ctx.allocator, args.array_view());
 	}
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -1092,11 +966,7 @@ fn Node* parse_ct_error_stmt(ContextScope scope) => @pool()
 
 	node.expr = parse_constant_expr(scope);
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -1116,11 +986,7 @@ fn Node* parse_ct_echo_stmt(ContextScope scope) => @pool()
 		error_node(ctx, node);
 	}
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -1161,12 +1027,7 @@ fn Node* parse_defer_stmt(ContextScope scope)
 
 				node.defer_kind = CATCH_VAR;
 
-				if (!consume(ctx, RPAREN))
-				{
-					diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')'");
-					node.flags.has_error = true;
-					skip_until(ctx, { RPAREN });
-				}
+				if (expect(ctx, node, RPAREN, "Expected ')'").kind == ERROR) skip_until(ctx, { RPAREN });
 			}
 		default:
 			node.defer_kind = kind;
@@ -1217,17 +1078,9 @@ fn Node* parse_assert_stmt(ContextScope scope)
 		};
 	}
 
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, RPAREN, "Expected ')'");
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';'");
 
 	return node;
 }
@@ -1260,29 +1113,17 @@ fn Node* parse_ct_foreach_stmt(ContextScope scope) => @pool()
 		node.value = idx_or_variable;
 	}
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after foreach variables");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after foreach variables");
 
 	node.expr = parse_expr(scope);
 
-	if (!consume(ctx, COLON))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ':' after expression");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, COLON, "Expected ':' after expression");
 
 	CompoundStmt* body = ctx.ast.alloc_node(CompoundStmt, ctx.current.range());
 	body.statements = parse_ct_body(scope, node, { CT_ENDFOREACH }, "$foreach");
 
 	body.range.end = ctx.node_end();
-	if (!consume(ctx, CT_ENDFOREACH))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '$endforeach' to terminate loop");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, CT_ENDFOREACH, "Expected '$endforeach' to terminate loop");
 
 	node.body = body;
 
@@ -1296,16 +1137,7 @@ fn Node* parse_ct_foreach_var(ContextScope scope)
 	defer node.range.end = ctx.node_end();
 	node.var_kind = VAR_LOCAL;
 
-	if (ctx.is(CT_IDENT))
-	{
-		node.name.set(ctx.ident(ctx.current));
-		advance(ctx);
-	}
-	else
-	{
-		diagnostics::error(ctx.context, ctx.current.range(), "$foreach must have a 'IDENT' identifier");
-		node.node.flags.has_error = true;
-	}
+	read_name(ctx, node, &node.name, CT_IDENT, "$foreach must have a 'IDENT' identifier");
 
 	return node;
 }
@@ -1318,11 +1150,7 @@ fn Node* parse_ct_expand_stmt(ContextScope scope)
 	CtExpandStmt* node = ctx.ast.alloc_node(CtExpandStmt, start);
 	defer node.range.end = ctx.node_end();
 
-	if (!consume(ctx, LPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '(' after '$expand'");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, LPAREN, "Expected '(' after '$expand'");
 
 	node.expr = parse_expr(scope);
 	if (node.expr.flags.has_error)
@@ -1330,17 +1158,9 @@ fn Node* parse_ct_expand_stmt(ContextScope scope)
 		error_node(ctx, node);
 	}
 
-	if (!consume(ctx, RPAREN))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ')' after '$expand' expression");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, RPAREN, "Expected ')' after '$expand' expression");
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' after '$expand' statement");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';' after '$expand' statement");
 
 	return node;
 }

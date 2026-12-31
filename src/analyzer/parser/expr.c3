@@ -583,6 +583,15 @@ fn PrimitiveType integer_type(uint128 value, String suffix, bool is_decimal) @lo
 }
 
 <*
+ Reports what is wrong with the character literal `token`, for the caller to return.
+*>
+macro bool reject_literal(ParseContext* ctx, Token token, String format, ...) @local
+{
+	diagnostics::error(ctx.context, token.range(), format, ...$vaarg);
+	return false;
+}
+
+<*
  Reads a character literal into `literal`: up to sixteen bytes, highest first, or a single unicode character.
  Reports an error and returns false when it is malformed.
  @param [&out] literal
@@ -590,11 +599,7 @@ fn PrimitiveType integer_type(uint128 value, String suffix, bool is_decimal) @lo
 fn bool read_characters(ParseContext* ctx, Token token, LiteralExpr* literal) @local
 {
 	String text = token.value()[1:^2];
-	if (!text.len)
-	{
-		diagnostics::error(ctx.context, token.range(), "Empty character literal encountered");
-		return false;
-	}
+	if (!text.len) return reject_literal(ctx, token, "Empty character literal encountered");
 
 	uint128 value;
 	sz width;
@@ -607,21 +612,13 @@ fn bool read_characters(ParseContext* ctx, Token token, LiteralExpr* literal) @l
 		{
 			size = text.len - pos;
 			Char32? character = conv::utf8_to_char32(&text[pos], &size);
-			if (catch character)
-			{
-				diagnostics::error(ctx.context, token.range(), "Invalid UTF-8 in a character literal");
-				return false;
-			}
+			if (catch character) return reject_literal(ctx, token, "Invalid UTF-8 in a character literal");
 			code = character;
 			unicode_width = code > 0xFFFF ? 4 : 2;
 		}
 		else if (code == '\\')
 		{
-			if (pos + 1 == text.len)
-			{
-				diagnostics::error(ctx.context, token.range(), "Malformed escape sequence in character literal");
-				return false;
-			}
+			if (pos + 1 == text.len) return reject_literal(ctx, token, "Malformed escape sequence in character literal");
 			char escape = text[pos + 1];
 			size = 2;
 			switch (escape)
@@ -645,32 +642,19 @@ fn bool read_characters(ParseContext* ctx, Token token, LiteralExpr* literal) @l
 					code = 0;
 					for (; size < 2 + digits; size++)
 					{
-						if (pos + size == text.len || !text[pos + size].is_xdigit())
-						{
-							diagnostics::error(ctx.context, token.range(), "Malformed %s escape sequence", escape == 'x' ? "hex" : "unicode");
-							return false;
-						}
+						if (pos + size == text.len || !text[pos + size].is_xdigit()) return reject_literal(ctx, token, "Malformed %s escape sequence", escape == 'x' ? "hex" : "unicode");
 						code = code << 4 | char.from_hex(text[pos + size]);
 					}
 					if (escape != 'x') unicode_width = digits / 2;
 				default:
-					diagnostics::error(ctx.context, token.range(), "Unsupported escape sequence '\\%c'", escape);
-					return false;
+					return reject_literal(ctx, token, "Unsupported escape sequence '\\%c'", escape);
 			}
 		}
-		if (unicode_width && size < text.len)
-		{
-			diagnostics::error(ctx.context, token.range(), "A unicode character must be the only one in a character literal");
-			return false;
-		}
+		if (unicode_width && size < text.len) return reject_literal(ctx, token, "A unicode character must be the only one in a character literal");
 		value = value << 8 | code;
 		width += unicode_width ?: 1;
 	}
-	if (width > 16)
-	{
-		diagnostics::error(ctx.context, token.range(), "The character literal exceeds 16 characters");
-		return false;
-	}
+	if (width > 16) return reject_literal(ctx, token, "The character literal exceeds 16 characters");
 	literal.integer = value;
 	literal.number = width == 1 ? CHAR : width == 2 ? USHORT : width <= 4 ? UINT : width <= 8 ? ULONG : UINT128;
 	return true;

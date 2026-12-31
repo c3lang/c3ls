@@ -162,12 +162,7 @@ fn Node* parse_contract_param(ContextScope scope)
 
 		advance(ctx);
 
-		if (!consume(ctx, RBRACKET))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ']' after contract modifier");
-			node.flags.has_error = true;
-			skip_until(ctx, { IDENT, CT_IDENT, TYPE_IDENT, CT_TYPE_IDENT, HASH_IDENT, ELLIPSIS });
-		}
+		if (expect(ctx, node, RBRACKET, "Expected ']' after contract modifier").kind == ERROR) skip_until(ctx, { IDENT, CT_IDENT, TYPE_IDENT, CT_TYPE_IDENT, HASH_IDENT, ELLIPSIS });
 	}
 
 	switch (ctx.current.kind)
@@ -318,11 +313,7 @@ fn Node* parse_short_body(ContextScope scope, bool is_regular)
 
 	if (is_regular)
 	{
-		if (!consume(ctx, EOS))
-		{
-			diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';'");
-			error_node(ctx, node_comp);
-		}
+		expect(ctx, node_comp, EOS, "Expected ';'");
 	}
 
 	return node_comp;

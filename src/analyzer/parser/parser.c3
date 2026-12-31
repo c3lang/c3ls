@@ -362,17 +362,35 @@ fn String expected_text(TokenKind kind) @local
 	}
 }
 
-macro Token expect(ParseContext* ctx, Node* node, TokenKind kind)
+<*
+ Reads a token of `kind`. When it is not there, reports `message`, or a default one, and marks `node` as faulty.
+ @param [&inout] node
+*>
+fn Token expect(ParseContext* ctx, Node* node, TokenKind kind, String message = "")
+{
+	if (consume(ctx, kind)) return ctx.peek(-1);
+	diagnostics::error(ctx.context, ctx.missing_token_range(), "%s", message ?: string::tformat("Expected %s.", expected_text(kind)));
+	node.flags.has_error = true;
+	return lexer::new_token(ERROR, "<error>", ctx.current.start);
+}
+
+<*
+ Reads the name of `node`, a token of `kind`, into `name`. Reports `message` and returns false when it is not there.
+ @param [&inout] ctx
+ @param [&inout] node
+ @param [&inout] name
+*>
+fn bool read_name(ParseContext* ctx, Node* node, NullableIdent* name, TokenKind kind, String message)
 {
 	if (ctx.is(kind))
 	{
+		name.set(ctx.ident(ctx.current));
 		advance(ctx);
-		return ctx.peek(-1);
+		return true;
 	}
-
-	diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected %s.", expected_text(kind));
+	diagnostics::error(ctx.context, ctx.current.range(), "%s", message);
 	node.flags.has_error = true;
-	return lexer::new_token(ERROR, "<error>", ctx.current.start);
+	return false;
 }
 
 fn bool consume(ParseContext* ctx, TokenKind kind)

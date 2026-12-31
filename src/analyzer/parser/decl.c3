@@ -227,12 +227,7 @@ fn Node* parse_alias_decl(ContextScope scope)
 
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, EQ))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '=' in alias declaration");
-		node.flags.has_error = true;
-		synchronize(ctx, STATEMENT);
-	}
+	if (expect(ctx, node, EQ, "Expected '=' in alias declaration").kind == ERROR) synchronize(ctx, STATEMENT);
 
 	if (ctx.is(MODULE))
 	{
@@ -302,10 +297,8 @@ fn Node* parse_typedef_decl(ContextScope scope)
 	}
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, EQ))
+	if (expect(ctx, node, EQ, "Expected '='").kind == ERROR)
 	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '='");
-		node.flags.has_error = true;
 		synchronize(ctx, STATEMENT);
 	}
 	else
@@ -368,11 +361,7 @@ fn Node* parse_macro_decl(ContextScope scope)
 			if (is_type(ctx))
 			{
 				node.associated_type.set(parse_type_expr(scope));
-				if (!consume(ctx, DOT))
-				{
-					diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '.' after associated type");
-					node.flags.has_error = true;
-				}
+				expect(ctx, node, DOT, "Expected '.' after associated type");
 			}
 		}
 	}
@@ -983,16 +972,7 @@ fn Node* parse_struct_union_decl(ContextScope scope, bool is_sub = false) => @po
 
 	if (!is_sub)
 	{
-		if (ctx.is(TYPE_IDENT))
-		{
-			node.name.set(ctx.ident(ctx.current));
-			advance(ctx);
-		}
-		else
-		{
-			diagnostics::error(ctx.context, ctx.current.range(), "Structs must have a 'Type' identifier");
-			node.flags.has_error = true;
-		}
+		read_name(ctx, node, &node.name, TYPE_IDENT, "Structs must have a 'Type' identifier");
 	}
 	else if (ctx.is(IDENT))
 	{
@@ -1006,12 +986,7 @@ fn Node* parse_struct_union_decl(ContextScope scope, bool is_sub = false) => @po
 	}
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, LBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '{' to start struct body");
-		node.flags.has_error = true;
-		return node;
-	}
+	if (expect(ctx, node, LBRACE, "Expected '{' to start struct body").kind == ERROR) return node;
 
 	List{Node*} fields;
 	fields.tinit();
@@ -1085,11 +1060,7 @@ fn Node* parse_struct_union_decl(ContextScope scope, bool is_sub = false) => @po
 		}
 	}
 
-	if (!consume(ctx, RBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}' to terminate struct");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RBRACE, "Expected '}' to terminate struct");
 
 	node.fields = alloc::clone_slice(ctx.allocator, fields.array_view());
 	return node;
@@ -1132,12 +1103,7 @@ fn Node* parse_bitstruct_decl(ContextScope scope, bool is_nested = false) => @po
 	}
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, LBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '{'");
-		node.flags.has_error = true;
-		return node;
-	}
+	if (expect(ctx, node, LBRACE, "Expected '{'").kind == ERROR) return node;
 
 	List{Node*} fields;
 	fields.tinit();
@@ -1160,16 +1126,7 @@ fn Node* parse_bitstruct_decl(ContextScope scope, bool is_nested = false) => @po
 
 		field_node.type.set(parse_type_expr(scope));
 
-		if (ctx.is(IDENT))
-		{
-			field_node.name.set(ctx.ident(ctx.current));
-			advance(ctx);
-		}
-		else
-		{
-			diagnostics::error(ctx.context, ctx.current.range(), "Expected field name");
-			field_node.flags.has_error = true;
-		}
+		read_name(ctx, field_node, &field_node.name, IDENT, "Expected field name");
 
 		if (consume(ctx, COLON))
 		{
@@ -1191,11 +1148,7 @@ fn Node* parse_bitstruct_decl(ContextScope scope, bool is_nested = false) => @po
 		fields.push(field_node);
 	}
 
-	if (!consume(ctx, RBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RBRACE, "Expected '}'");
 
 	node.fields = alloc::clone_slice(ctx.allocator, fields.array_view());
 
@@ -1300,11 +1253,7 @@ fn Node* parse_faultdef_decl(ContextScope scope) => @pool()
 		if (!consume(ctx, COMMA)) break;
 	}
 
-	if (!consume(ctx, EOS))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' to terminate fault declaration");
-		error_node(ctx, node);
-	}
+	expect(ctx, node, EOS, "Expected ';' to terminate fault declaration");
 
 	node.faults = alloc::clone_slice(ctx.allocator, faults.array_view());
 
@@ -1323,16 +1272,7 @@ fn Node* parse_interface_decl(ContextScope scope) => @pool()
 	InterfaceDecl* node = ctx.ast.alloc_node(InterfaceDecl, start);
 	defer node.range.end = ctx.node_end();
 
-	if (ctx.is(TYPE_IDENT))
-	{
-		node.name.set(ctx.ident(ctx.current));
-		advance(ctx);
-	}
-	else
-	{
-		diagnostics::error(ctx.context, ctx.current.range(), "Interfaces must have a 'Type' identifier");
-		node.flags.has_error = true;
-	}
+	read_name(ctx, node, &node.name, TYPE_IDENT, "Interfaces must have a 'Type' identifier");
 
 	List{Node*} list;
 	list.tinit();
@@ -1349,12 +1289,7 @@ fn Node* parse_interface_decl(ContextScope scope) => @pool()
 	node.interfaces = alloc::clone_slice(ctx.allocator, list.array_view());
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, LBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '{' to start interface body");
-		node.flags.has_error = true;
-		return node;
-	}
+	if (expect(ctx, node, LBRACE, "Expected '{' to start interface body").kind == ERROR) return node;
 
 	List{Node*} methods;
 	methods.tinit();
@@ -1386,11 +1321,7 @@ fn Node* parse_interface_decl(ContextScope scope) => @pool()
 
 	node.methods = alloc::clone_slice(ctx.allocator, methods.array_view());
 
-	if (!consume(ctx, RBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}' to terminate interface");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RBRACE, "Expected '}' to terminate interface");
 
 	return node;
 }
@@ -1407,17 +1338,7 @@ fn Node* parse_attrdef_decl(ContextScope scope) => @pool()
 	AttrdefDecl* node = ctx.ast.alloc_node(AttrdefDecl, start);
 	defer node.range.end = ctx.node_end();
 
-	if (ctx.is(AT_TYPE_IDENT))
-	{
-		node.name.set(ctx.ident(ctx.current));
-		advance(ctx);
-	}
-	else
-	{
-		diagnostics::error(ctx.context, ctx.current.range(), "Attrdef must have a '@Type' identifier");
-		node.flags.has_error = true;
-		skip_until(ctx, { LPAREN, EQ, EOS });
-	}
+	if (!read_name(ctx, node, &node.name, AT_TYPE_IDENT, "Attrdef must have a '@Type' identifier")) skip_until(ctx, { LPAREN, EQ, EOS });
 
 	if (ctx.is(LPAREN))
 	{
@@ -1431,10 +1352,8 @@ fn Node* parse_attrdef_decl(ContextScope scope) => @pool()
 		node.defined_attributes = parse_attributes(scope, node, { .use_comma });
 	}
 
-	if (!consume(ctx, EOS))
+	if (expect(ctx, node, EOS, "Expected ';' to terminate attrdef declaration").kind == ERROR)
 	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected ';' to terminate attrdef declaration");
-		node.flags.has_error = true;
 		skip_until(ctx, { EOS });
 		consume(ctx, EOS);
 	}
@@ -1461,17 +1380,7 @@ fn Node* parse_enum_constdef_decl(ContextScope scope) => @pool()
 	defer node.range.end = ctx.node_end();
 	node.is_constdef = is_constdef;
 
-	if (ctx.is(TYPE_IDENT))
-	{
-		node.name.set(ctx.ident(ctx.current));
-		advance(ctx);
-	}
-	else
-	{
-		diagnostics::error(ctx.context, ctx.current.range(), "constdef & enum must have a 'Type' identifier");
-		node.flags.has_error = true;
-		skip_until(ctx, { LPAREN, EQ, LBRACE, EOS });
-	}
+	if (!read_name(ctx, node, &node.name, TYPE_IDENT, "constdef & enum must have a 'Type' identifier")) skip_until(ctx, { LPAREN, EQ, LBRACE, EOS });
 
 	if (ctx.is(LPAREN))
 	{
@@ -1523,12 +1432,7 @@ fn Node* parse_enum_constdef_decl(ContextScope scope) => @pool()
 
 	parse_decl_tail(scope, node);
 
-	if (!consume(ctx, LBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '{'");
-		node.flags.has_error = true;
-		return node;
-	}
+	if (expect(ctx, node, LBRACE, "Expected '{'").kind == ERROR) return node;
 
 	List{Node*} variants;
 	variants.init(tmem, 4);
@@ -1578,11 +1482,7 @@ fn Node* parse_enum_constdef_decl(ContextScope scope) => @pool()
 		if (!consume(ctx, COMMA)) break;
 	}
 
-	if (!consume(ctx, RBRACE))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '}'");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, RBRACE, "Expected '}'");
 
 	node.variants = alloc::clone_slice(ctx.allocator, variants.array_view());
 
@@ -1868,11 +1768,7 @@ fn Node* parse_generic_decl(ContextScope scope) => @pool()
 		}
 	}
 
-	if (!consume(ctx, GREATER))
-	{
-		diagnostics::error(ctx.context, ctx.missing_token_range(), "Expected '>' to close generic list");
-		node.flags.has_error = true;
-	}
+	expect(ctx, node, GREATER, "Expected '>' to close generic list");
 
 	foreach (param : params)
 	{
