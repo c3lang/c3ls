@@ -222,6 +222,41 @@ fn void assert_takes_a_trailing_comma() @test
 	assert(errs.len > 0);
 }
 
+fn void a_weak_global_can_be_defined_again() @test
+{
+	String[] accepted = {
+		"module t;\nint abc @weak = 3;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc = 3;\nint abc @weak = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak = 3;\nint abc @weak = 5;\nint abc = 10;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak = 3;\nint abc = 5;\nint abc @weak = 10;\nfn int main() { return abc; }\n",
+		"module t;\nconst int ABC @weak = 3;\nconst int ABC = 5;\nfn int main() { return ABC; }\n",
+		"module t;\nint abc, def @weak;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak = 3;\nint def, abc;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak @private = 3;\nint abc @private = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak @local = 3;\nint abc @local = 5;\nfn int main() { return abc; }\n",
+		"module t @weak;\nint abc = 3;\nmodule t;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc = 3;\nmodule t @weak;\nint abc = 5;\nfn int main() { return abc; }\n",
+	};
+	foreach (src : accepted)
+	{
+		Diag[] errs = diag_capture::errors_for(src);
+		assert(errs.len == 0, "%s: %s", src, errs);
+	}
+	String[] rejected = {
+		"module t;\nint abc = 3;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weaklink = 3;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak = 3;\nint abc = 5;\nint abc = 6;\nfn int main() { return abc; }\n",
+		"module t;\nint abc = 3;\nint abc @weak = 5;\nint abc = 6;\nfn int main() { return abc; }\n",
+		"module t;\nint abc @weak @private = 3;\nint abc = 5;\nfn int main() { return abc; }\n",
+		"module t @weak;\nfn int main() { int abc = 1; int abc = 2; return abc; }\n",
+	};
+	foreach (src : rejected)
+	{
+		Diag[] errs = diag_capture::errors_for(src);
+		assert(errs.len == 1, "%s: %s", src, errs);
+	}
+}
+
 fn void bitstruct_member_attributes_after_name_and_range() @test
 {
 	String src = "module t;\nbitstruct Flags : int\n{\n\tbool a @tag(\"foo\", \"a\");\n\tbool b;\n}\nmacro first_bit() => 3;\nmacro last_bit() => 4;\nbitstruct Bar : int\n{\n\tint a : 0..2 @tag(\"foo\", \"a\");\n\tint b : first_bit()..(last_bit()) @tag(\"foo\", \"b\");\n\tbool c : 5 @tag(\"foo\", \"c\");\n}\nfn void main()\n{\n\tString s = $reflect(Bar.b).get_tag(\"foo\");\n\tString t = $reflect(Flags.a).get_tag(\"foo\");\n}\n";

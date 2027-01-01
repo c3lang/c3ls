@@ -246,12 +246,18 @@ fn ChildVisitResult sema_on_enter(Node* node, Node* parent, void* user_data) @lo
 
 		if (try info = target_scope.variables.get(name.text) && info.node != node)
 		{
-			if (!has_conditional_feat_or_if(node) && !has_conditional_feat_or_if(info.node))
+			// A weak global gives way to another definition with the same visibility, before or after it.
+			bool can_give_way = decl.var_kind == VAR_GLOBAL && info.node.visibility == node.visibility;
+			if (can_give_way && query::is_marked(ctx.context, node, WEAK)) break VAR;
+			if (!can_give_way || !query::is_marked(ctx.context, info.node, WEAK))
 			{
-				diagnostics::note(ctx.context, info.node.range, "Previous definition of '%s' was here", info.name);
-				diagnostics::error(ctx.context, decl.range, "Variable '%s' is being redefined in the same scope", name.text);
+				if (!has_conditional_feat_or_if(node) && !has_conditional_feat_or_if(info.node))
+				{
+					diagnostics::note(ctx.context, info.node.range, "Previous definition of '%s' was here", info.name);
+					diagnostics::error(ctx.context, decl.range, "Variable '%s' is being redefined in the same scope", name.text);
+				}
+				break VAR;
 			}
-			break VAR;
 		}
 
 		diagnostics::log_debug("[VariablePass]: Added local variable: %s", name.text);

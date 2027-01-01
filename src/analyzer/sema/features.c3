@@ -13,9 +13,14 @@ fn Node*? section_node_at(SourceFile* sf, Location loc)
 <*
  Whether `decl` or its module section carries a `@feat`.
 *>
-fn bool has_feat(AnalyzerContext* context, Node* decl)
+fn bool has_feat(AnalyzerContext* context, Node* decl) => is_marked(context, decl, FEAT);
+
+<*
+ Whether `decl` or its module section has an attribute of `kind`.
+*>
+fn bool is_marked(AnalyzerContext* context, Node* decl, AttributeKind kind)
 {
-	return cursor::has_attribute(decl, FEAT, null) || (cursor::has_attribute(section_node_at(source_file::file_of(context, decl), decl.range.start), FEAT, null) ?? false);
+	return cursor::has_attribute(decl, kind, null) || (cursor::has_attribute(section_node_at(source_file::file_of(context, decl), decl.range.start), kind, null) ?? false);
 }
 
 <*
