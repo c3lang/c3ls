@@ -3169,7 +3169,7 @@ fn void test_attributes_c3c_accepts_there() @test
 		{ "@nopadding" },
 		{ "@tag", "@unused", "@used", "@weak" },
 		{ "@weak" },
-		{ "@stackprobe", "@stackprotector", "@weaklink" },
+		{ "@cpufeat", "@cputarget", "@interrupt", "@noanalysis", "@stackprobe", "@stackprotector", "@weaklink" },
 		{ "@weaklink" },
 	};
 	foreach (i, src : srcs)
