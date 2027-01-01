@@ -214,6 +214,14 @@ fn void only_simd_after_a_vector_length() @test
 	}
 }
 
+fn void assert_takes_a_trailing_comma() @test
+{
+	Diag[] errs = diag_capture::errors_for("module t;\nfn void check(int x)\n{\n\tassert(x > 0,);\n\tassert(x > 0, \"positive\",);\n\tassert(x > 0, \"x is %d\", x,);\n}\nfn void main()\n{\n\tcheck(1);\n}\n");
+	assert(errs.len == 0, "%s", errs);
+	errs = diag_capture::errors_for("module t;\nfn void main()\n{\n\tassert(true,,);\n}\n");
+	assert(errs.len > 0);
+}
+
 fn void bitstruct_member_attributes_after_name_and_range() @test
 {
 	String src = "module t;\nbitstruct Flags : int\n{\n\tbool a @tag(\"foo\", \"a\");\n\tbool b;\n}\nmacro first_bit() => 3;\nmacro last_bit() => 4;\nbitstruct Bar : int\n{\n\tint a : 0..2 @tag(\"foo\", \"a\");\n\tint b : first_bit()..(last_bit()) @tag(\"foo\", \"b\");\n\tbool c : 5 @tag(\"foo\", \"c\");\n}\nfn void main()\n{\n\tString s = $reflect(Bar.b).get_tag(\"foo\");\n\tString t = $reflect(Flags.a).get_tag(\"foo\");\n}\n";

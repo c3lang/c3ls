@@ -1060,7 +1060,7 @@ fn Node* parse_assert_stmt(ContextScope scope)
 		error_node(ctx, node);
 	}
 
-	if (consume(ctx, COMMA))
+	if (consume(ctx, COMMA) && !ctx.is(RPAREN))
 	{
 		node.message.set(parse_constant_expr(scope));
 
@@ -1071,6 +1071,7 @@ fn Node* parse_assert_stmt(ContextScope scope)
 
 			while (!ctx.eof() && consume(ctx, COMMA))
 			{
+				if (ctx.is(RPAREN)) break;
 				args.push(parse_expr(scope));
 			}
 
