@@ -175,33 +175,21 @@ fn Node* parse_type_expr(ContextScope scope, Node* path_expr = null)
 				bool inferred = consume(ctx, ASTERISK);
 				if (!inferred)
 				{
-					vec_node.array.len_expr.set(parse_expr(scope, ADDITIVE));
+					vec_node.array.len_expr.set(parse_expr(scope));
+					if (consume(ctx, COLON))
+					{
+						vec_node.array.simd = ctx.is(IDENT) && ctx.current.value() == "simd";
+						if (!vec_node.array.simd) diagnostics::error(ctx.context, ctx.current.range(), "Expected 'simd' here.");
+						if (vec_node.array.simd || ctx.peek(1).kind == RVEC) advance(ctx);
+					}
 				}
 
 				expect(ctx, vec_node, RVEC);
-				// An `@` without a name is the `@simd` attribute missing it.
-				if (ctx.is(AT))
+				// The deprecated `int[<4>] @simd`. Any other attribute belongs to the declaration.
+				if (ctx.is(AT_IDENT) && ctx.current.value() == "@simd")
 				{
-					AttributeDecl* simd = ctx.ast.alloc_node(AttributeDecl, ctx.current.range());
-					simd.flags.has_error = true;
-					diagnostics::error(ctx.context, ctx.current.range(), "Expected an attribute name after '@'.");
-					vec_node.array.simd.set(simd);
-					advance(ctx);
-				}
-				else if (ctx.is(AT_IDENT))
-				{
-					AttributeDecl* simd = ctx.ast.alloc_node(AttributeDecl, ctx.current.range());
-					simd.name.set(ctx.ident(ctx.current));
-					simd.attribute_kind = AttributeKind::lookup_field(str, ctx.current.value()) ?? AttributeKind.NONE;
-					if (simd.attribute_kind != SIMD)
-					{
-						diagnostics::error(ctx.context, ctx.current.range(), "Only '@simd' is a valid attribute, found '%s'.", ctx.current.value());
-					}
-					else if (inferred)
-					{
-						diagnostics::error(ctx.context, ctx.current.range(), "The '@simd' attribute cannot be used on an inferred vector type.");
-					}
-					vec_node.array.simd.set(simd);
+					if (inferred) diagnostics::error(ctx.context, ctx.current.range(), "The '@simd' attribute cannot be used on an inferred vector type.");
+					vec_node.array.simd = true;
 					advance(ctx);
 				}
 				vec_node.range.end = ctx.node_end();

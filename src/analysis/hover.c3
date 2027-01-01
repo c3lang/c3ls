@@ -127,7 +127,7 @@ fn TypeExpr*? suffix_type_at(SourceFile* sf, Location loc) @local
 			return found;
 		case TYPE_ARRAY:
 		case TYPE_VECTOR:
-			return found.array.len_expr.contains(loc) || found.array.simd.contains(loc) ? NOT_FOUND~ : found;
+			return found.array.len_expr.contains(loc) ? NOT_FOUND~ : found;
 		default:
 			return found.optional && on_question(sf, loc) ? found : NOT_FOUND~;
 	}
@@ -222,7 +222,7 @@ fn String? code_hover(LspProject* project, SourceFile* sf, Location loc) @local
 			case TYPE_POINTER: kind = "Pointer to"; base = suffix.modify.base;
 			case TYPE_SLICE: kind = "Slice of"; base = suffix.modify.base;
 			case TYPE_ARRAY: kind = "Array of"; base = suffix.array.base;
-			case TYPE_VECTOR: kind = "Vector of"; base = suffix.array.base;
+			case TYPE_VECTOR: kind = suffix.array.simd ? "C SIMD vector of" : "Vector of"; base = suffix.array.base;
 			default: break;
 		}
 		if (base) return string::tformat("```c3\n%s\n```\n\n%s `%s`.", type, kind, cursor::spelling(base, tmem));

@@ -195,6 +195,31 @@ fn void test_semantic_tokens_builtin_is_one_token()
 	test::eq(found, 2);
 }
 
+fn void test_semantic_tokens_simd_is_a_keyword_in_a_vector_type()
+{
+	LspProject proj;
+	proj.init(mem);
+	defer proj.free();
+
+	proj.workspace.process_file("/virtual/simd.c3", "module v;\nfn void f()\n{\n\tint simd = 4;\n\tint[<4:simd>] x = { simd, 1, 2, 3 };\n}\n");
+	SemanticTokensResult res = semantic_tokens::compute_semantic_tokens(&proj, uri::from_file_path(tmem, "/virtual/simd.c3"))!!;
+
+	uint line;
+	uint col;
+	int found;
+	for (sz idx = 0; idx < res.data.len; idx += 5)
+	{
+		line += res.data[idx];
+		col = res.data[idx] == 0 ? col + res.data[idx + 1] : res.data[idx + 1];
+		if (res.data[idx + 2] != "simd".len) continue;
+		if (line == 1) continue;
+		SemanticTokenType expected = line == 4 && col == 8 ? KEYWORD : VARIABLE;
+		test::eq(res.data[idx + 3], expected.ordinal);
+		found++;
+	}
+	test::eq(found, 3);
+}
+
 fn void test_semantic_tokens_legend_order()
 {
 	String[] types = { "namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "operator", "regexp" };

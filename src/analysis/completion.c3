@@ -31,7 +31,6 @@ enum AttributeTargetKind : char
 	CALL,
 	ATTRDEF,
 	SWITCH,
-	VECTOR_TYPE,
 	FAULT,
 	CONTRACT
 }
@@ -443,8 +442,6 @@ fn bool is_matching_target(AttributeTargetMask mask, AttributeTargetKind target)
 			return mask.is_call;
 		case SWITCH:
 			return mask.is_switch;
-		case VECTOR_TYPE:
-			return mask.is_vector_type;
 		case FAULT:
 			return mask.is_fault;
 		default:
@@ -1982,18 +1979,6 @@ fn AttributeTargetKind attribute_target(Context* ctx) @local
 			return SWITCH;
 		case ATTRDEF_DECL:
 			return ATTRDEF;
-		case TYPE_EXPR:
-			// Only `@simd` follows a vector type; its length must be fixed and a power of two.
-			TypeExpr* te = owner.as(TypeExpr);
-			if (te.type_kind != TYPE_VECTOR) return NONE;
-			Node*? len = te.array.len_expr.get();
-			if (catch len) return NONE;
-			if (len.kind == LITERAL_EXPR && len.as(LiteralExpr).literal_kind == INT_LITERAL)
-			{
-				uint128 count = len.as(LiteralExpr).integer;
-				if (count == 0 || (count & (count - 1)) != 0) return NONE;
-			}
-			return VECTOR_TYPE;
 		case VAR_DECL:
 			if (attr >= 2 && stack[attr - 2].kind == ENUM_DECL) return ENUM_MEMBER;
 			switch (owner.as(VarDecl).var_kind)
@@ -2465,6 +2450,17 @@ fn CompletionItem[]? collect(LspProject* project, Uri uri, LspPosition pos, Comp
 		return items.array_view();
 	}
 
+	// After the `:` of a vector type only `simd` fits.
+	if (before_word.len && before_word[^1].kind == COLON)
+	{
+		Node*? type = query::node_at(sf, before_word[^1].end());
+		if (try type && type.kind == TYPE_EXPR && type.as(TypeExpr).type_kind == TYPE_VECTOR)
+		{
+			if (fuzzy_match("simd", ctx.prefix)) items.push({ .label = "simd", .kind = KEYWORD, .insertText = "simd", .filterText = "simd" });
+			return items.array_view();
+		}
+	}
+
 	// After `$$` only the compiler's builtins fit.
 	if (ctx.prefix.starts_with("$$"))
 	{
@@ -2554,7 +2550,7 @@ fn CompletionItem[]? collect(LspProject* project, Uri uri, LspPosition pos, Comp
 	else if (ctx.scope == ATTRIBUTE)
 	{
 		provide_builtin_attributes_for_target(&ctx, &items, ctx.attr_target);
-		if (ctx.attr_target != IMPORT && ctx.attr_target != MODULE && ctx.attr_target != CALL && ctx.attr_target != SWITCH && ctx.attr_target != ATTRDEF && ctx.attr_target != VECTOR_TYPE)
+		if (ctx.attr_target != IMPORT && ctx.attr_target != MODULE && ctx.attr_target != CALL && ctx.attr_target != SWITCH && ctx.attr_target != ATTRDEF)
 		{
 			provide_attrmacros(&ctx, &items);
 		}

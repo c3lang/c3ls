@@ -174,7 +174,11 @@ fn SemanticTokensResult? compute_semantic_tokens(LspProject* project, Uri uri, b
 					Token prev_tok = (idx > 0) ? sf.lexer.tokens[idx - 1] : tok;
 					bool names_generic_root = prev_tok.kind == DOT && idx > 1 && sf.lexer.tokens[idx - 2].kind == LESS;
 
-					if (names_generic_root)
+					if (tok.value() == "simd" && prev_tok.kind == COLON && next_tok.kind == RVEC)
+					{
+						t_type = KEYWORD;
+					}
+					else if (names_generic_root)
 					{
 						NodeKind root = query::resolve_symbol_at(project.workspace.ctx, sf, tok.start).kind ?? NodeKind.ERROR;
 						t_type = root == FN_DECL || root == MACRO_DECL ? FUNCTION : VARIABLE;

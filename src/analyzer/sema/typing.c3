@@ -151,7 +151,7 @@ fn Type* substitute(AnalyzerContext* context, Type* type, GenericBinding binding
 		case TYPE_SLICE:    return lookup.slice_of(inner);
 		case TYPE_OPTIONAL: return lookup.optional_of(inner);
 		case TYPE_ARRAY:    return lookup.array_of(inner, type.len);
-		case TYPE_VECTOR:   return lookup.vector_of(inner, type.len);
+		case TYPE_VECTOR:   return lookup.vector_of(inner, type.len, type.simd);
 		default:            return lookup.function(inner, substitute_all(context, type.args, binding), type.variadic);
 	}
 }
@@ -260,7 +260,7 @@ fn Type* resolve_shape(AnalyzerContext* context, SourceFile* sf, TypeExpr* te, L
 			return inner ? lookup.array_of(inner, te.array.len_expr.spelling(tmem) ?: "*") : null;
 		case TYPE_VECTOR:
 			Type* inner = resolve(context, sf, te.array.base, loc);
-			return inner ? lookup.vector_of(inner, te.array.len_expr.spelling(tmem) ?: "*") : null;
+			return inner ? lookup.vector_of(inner, te.array.len_expr.spelling(tmem) ?: "*", te.array.simd) : null;
 		case TYPE_GENERIC:
 			Type* base = resolve(context, sf, te.generic.base, loc);
 			if (!base) return null;
@@ -486,7 +486,7 @@ fn bool same_type(AnalyzerContext* context, Type* first, Type* second, bool is_o
 	if (!first || !second) return is_open;
 	if (first == second) return true;
 	if (is_open && (first.kind == TYPE_GENERIC_PARAM || second.kind == TYPE_GENERIC_PARAM)) return true;
-	if (first.kind != second.kind || first.variadic != second.variadic) return false;
+	if (first.kind != second.kind || first.variadic != second.variadic || first.simd != second.simd) return false;
 	if (first.kind == TYPE_CONSTANT) return is_open && may_be_equal(first.name, second.name);
 	if (first.kind == TYPE_NAMED)
 	{

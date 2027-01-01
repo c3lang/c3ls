@@ -60,7 +60,8 @@ struct TypeExpr
 		{
 			Node* base;
 			NullableNode len_expr;
-			NullableNode simd;
+			<* `int[<4:simd>]`, or the deprecated `int[<4>] @simd`. *>
+			bool simd;
 		}
 
 		struct generic

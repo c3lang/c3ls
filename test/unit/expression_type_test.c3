@@ -740,6 +740,44 @@ const TypeCase[*] BUILTINS = {
 
 fn void a_builtin_call_has_the_type_c3c_gives_it() @test => check_types(&BUILTINS);
 
+const String VECTORS = "typedef Def = inline int[<4:simd>];\nstruct Gen <Type> { Type[<4:simd>] simd; Type[<4>] plain; }\nmacro kind_of(value) { $if $Typeof(value) == int[<4:simd>]: return 'a'; $else return 1.5; $endif }\nfn char int[<4:simd>].who(self) => 'a';\nfn double int[<4>].who(self) => 1.5;\nmacro int int[<*>].any_len(self) => self[0];\n";
+const String VECTOR_VALUES = "int[<4:simd>] simd; int[<4>] plain; float[<4:simd>] floats; int*[<4:simd>] ptrs; Def def; bool yes; Gen{int} gen; ";
+
+const TypeCase[*] SIMD_VECTORS = {
+	// A SIMD vector wins over a plain one, on either side.
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd + plain; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = plain + simd; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = yes ? simd : plain; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = yes ? plain : simd; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = plain + plain; item|;", "int[<4>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd * 2; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = 2 * simd; item|;", "int[<4:simd>]" },
+	// A typedef converts to the other side, as it is.
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = def + plain; item|;", "int[<4>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = plain + def; item|;", "int[<4>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = def + simd; item|;", "int[<4:simd>]" },
+	// What is made from a SIMD vector is one.
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = -simd; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd.xy; item|;", "int[<2:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = plain.xy; item|;", "int[<2>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd[0..1]; item|;", "int[]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = $$veccomplt(simd, simd); item|;", "bool[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = $$swizzle(simd, 0, 1); item|;", "int[<2:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = $$gather(ptrs, (bool[<4:simd>]){}, simd, 4); item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = $$matrix_mul(floats, floats, 2, 2, 2); item|;", "float[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = gen.simd; item|;", "int[<4:simd>]" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = gen.plain; item|;", "int[<4>]" },
+	// The two are different types, each with its own methods.
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = kind_of(simd); item|;", "char" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = kind_of(plain); item|;", "double" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd.who(); item|;", "char" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = plain.who(); item|;", "double" },
+	{ VECTORS, VECTOR_VALUES +++ "var item @safeinfer = simd.any_len(); item|;", "int" },
+};
+
+fn void simd_vectors_are_types_of_their_own() @test => check_types(&SIMD_VECTORS);
+
 struct TargetBits
 {
 	OsType os;

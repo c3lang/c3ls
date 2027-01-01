@@ -3211,29 +3211,41 @@ fn void test_if_attribute_only_where_not_deprecated() @test
 	}
 }
 
-fn void test_simd_after_vector_type() @test
+fn void test_simd_after_vector_length() @test
 {
-	String[*] offered = {
-		"module t;\nalias Vec4 = int[<4>] @|simd;\n",
-		"module t;\nfn void f()\n{\n\tint[<4>] @|simd v;\n\tv[0] = 1;\n}\n",
-		"module t;\nstruct Sx\n{\n\tint[<4>] @|simd a;\n}\n",
-		"module t;\nfn void f(int[<4>] @|simd v) {}\n",
-		"module t;\nconst N = 4;\nalias Vec = int[<N>] @|simd;\n",
-		"module t;\nalias Vec = int[<0x8>] @|simd;\n",
-		"module t;\nfn int[<4>] @|simd f() => {};\n",
-		"module t;\nattrdef @Hot = @inline;\nfn void f() @Hot {}\nalias Vec4 = int[<4>] @|simd;\n",
+	String[*] srcs = {
+		"module t;\nalias Vec4 = int[<4:|simd>];\n",
+		"module t;\nalias Vec4 = int[<4:|>];\n",
+		"module t;\nalias Vec4 = int[<4: si|>];\n",
+		"module t;\nfn void f()\n{\n\tint[<4:|simd>] v;\n\tv[0] = 1;\n}\n",
+		"module t;\nfn void f()\n{\n\tint[<4:|>]\n}\n",
+		"module t;\nfn void f()\n{\n\tint[<4:|\n}\n",
+		"module t;\nstruct Sx\n{\n\tint[<4:|simd>] a;\n}\n",
+		"module t;\nfn void f(int[<4:|simd>] v) {}\n",
+		"module t;\nconst LEN = 4;\nconst WIDE = true;\nalias Vec = int[<WIDE ? LEN : 8:|simd>];\n",
+		"module t;\nfn int[<4:|simd>] f() => {};\n",
 	};
-	// A @simd vector needs a fixed length that is a power of two.
-	String[*] not_offered = {
-		"module t;\nalias Vec3 = int[<3>] @|;\n",
-		"module t;\nfn void f()\n{\n\tint[<*>] @| v = { 1, 2 };\n}\n",
-	};
-	foreach (src : offered)
+	foreach (src : srcs)
 	{
 		List{String} labels = bitstruct_hover_completion_test::labels_at(src);
-		assert(labels.len() == 1 && labels.contains("@simd"), "%s: %s", src, labels);
+		assert(labels.len() == 1 && labels.contains("simd"), "%s: %s", src, labels);
 	}
-	foreach (src : not_offered) assert(!bitstruct_hover_completion_test::labels_at(src).contains("@simd"), "%s", src);
+	assert(!bitstruct_hover_completion_test::labels_at("module t;\nconst LEN = 4;\nconst WIDE = true;\nalias Vec = int[<WIDE ? 8 : |LEN>];\n").contains("simd"));
+	assert(!bitstruct_hover_completion_test::labels_at("module t;\nconst LEN = 4;\nconst WIDE = true;\nalias Vec = int[<WIDE ? 8:|LEN>];\n").contains("simd"));
+}
+
+fn void test_attributes_after_a_vector_type() @test
+{
+	// They belong to the declaration. `@simd` is deprecated.
+	String[*] srcs = {
+		"module t;\ntypedef Vec4 = int[<4>] @|align(32);\n",
+		"module t;\ntypedef Vec4 = int[<4:simd>] @|align(32);\n",
+	};
+	foreach (src : srcs)
+	{
+		List{String} labels = bitstruct_hover_completion_test::labels_at(src);
+		assert(labels.contains("@align") && !labels.contains("@simd"), "%s: %s", src, labels);
+	}
 }
 
 fn void test_fault_attributes() @test

@@ -112,24 +112,24 @@ fn Type* Lookup.optional_of(&self, Type* element)
 <*
  @param [&inout] element
 *>
-fn Type* Lookup.array_of(&self, Type* element, String len) => self.derive(TYPE_ARRAY, element, len, {}, false);
+fn Type* Lookup.array_of(&self, Type* element, String len) => self.derive(TYPE_ARRAY, element, len, {});
 
 <*
  @param [&inout] element
 *>
-fn Type* Lookup.vector_of(&self, Type* element, String len) => self.derive(TYPE_VECTOR, element, len, {}, false);
+fn Type* Lookup.vector_of(&self, Type* element, String len, bool simd = false) => self.derive(TYPE_VECTOR, element, len, {}, simd: simd);
 
 <*
  The array or vector `type`, with its length changed to `len`.
  @param [&in] type
 *>
-fn Type* Lookup.with_len(&self, Type* type, String len) => self.derive(type.kind, type.inner, len, {}, false);
+fn Type* Lookup.with_len(&self, Type* type, String len) => self.derive(type.kind, type.inner, len, {}, simd: type.simd);
 
 <*
  The instance of the generic type `generic` with `args`.
  @param [&inout] generic
 *>
-fn Type* Lookup.instance(&self, Type* generic, Type*[] args) => args.len ? self.derive(TYPE_NAMED, generic, "", args, false) : generic;
+fn Type* Lookup.instance(&self, Type* generic, Type*[] args) => args.len ? self.derive(TYPE_NAMED, generic, "", args) : generic;
 
 <*
  @param [&inout] ret
@@ -175,16 +175,17 @@ fn Type* Lookup.make(&self, TypeKind kind, Type* inner)
  The type of `kind` built from `inner` with `len` and `args`, made once.
  @param [&inout] inner
 *>
-fn Type* Lookup.derive(&self, TypeKind kind, Type* inner, String len, Type*[] args, bool variadic)
+fn Type* Lookup.derive(&self, TypeKind kind, Type* inner, String len, Type*[] args, bool variadic = false, bool simd = false)
 {
 	for (Type* t = inner.derived; t; t = t.next_derived)
 	{
-		if (t.kind == kind && t.len == len && mem::equals(t.args, args) && t.variadic == variadic) return t;
+		if (t.kind == kind && t.len == len && mem::equals(t.args, args) && t.variadic == variadic && t.simd == simd) return t;
 	}
 	Type* type = self.make(kind, inner);
 	type.len = len.copy(&self.arena);
 	type.args = alloc::clone_slice(&self.arena, args);
 	type.variadic = variadic;
+	type.simd = simd;
 	if (kind == TYPE_NAMED)
 	{
 		type.name = inner.name;
@@ -231,7 +232,7 @@ fn sz? Type.to_format(&self, Formatter* formatter) @dynamic
 		case TYPE_POINTER: return formatter.printf("%s*", self.inner);
 		case TYPE_SLICE: return formatter.printf("%s[]", self.inner);
 		case TYPE_ARRAY: return formatter.printf("%s[%s]", self.inner, self.len);
-		case TYPE_VECTOR: return formatter.printf("%s[<%s>]", self.inner, self.len);
+		case TYPE_VECTOR: return formatter.printf("%s[<%s%s>]", self.inner, self.len, self.simd ? ":simd" : "");
 		case TYPE_OPTIONAL: return formatter.printf("%s?", self.inner);
 		case TYPE_FUNCTION:
 			sz written = formatter.printf("fn %s(", self.inner)!;

@@ -63,7 +63,7 @@ fn String spelling(Node* node, Allocator allocator = tmem)
 					{
 						String base = spelling(type_data.array.base, allocator);
 						String len = type_data.array.len_expr.spelling(allocator) ?: "*";
-						return string::format(allocator, "%s[<%s>]%s", base, len, type_data.optional ? "?" : "");
+						return string::format(allocator, "%s[<%s%s>]%s", base, len, type_data.array.simd ? ":simd" : "", type_data.optional ? "?" : "");
 					}
 				case TYPE_GENERIC:
 					{

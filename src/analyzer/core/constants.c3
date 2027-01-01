@@ -570,7 +570,6 @@ bitstruct AttributeTargetMask : ushort
 	bool is_parameter;
 	bool is_call;
 	bool is_switch;
-	bool is_vector_type;
 	bool is_fault;
 }
 
@@ -629,7 +628,6 @@ enum AttributeKind : int (String str, AttributeTargetMask targets, String doc)
 	SAFEINFER        { "@safeinfer",          { .is_variable }, "Allows `var` to infer the type of a variable outside macros." },
 	SAFEMACRO        { "@safemacro",          { .is_function }, "Allows macro to drop leading @ prefix." },
 	SECTION          { "@section",            { .is_function, .is_variable }, "Places function or global in specific binary section." },
-	SIMD             { "@simd",               { .is_vector_type }, "Conforms vector type to C SIMD ABI." },
 	STACKPROBE       { "@stackprobe",         { .is_function }, "Sets the stack probe level: \"none\", \"call\" or \"inline\"." },
 	STACKPROTECTOR   { "@stackprotector",     { .is_function }, "Sets the stack protector level: \"none\", \"basic\", \"strong\" or \"all\"." },
 	TAG              { "@tag",                { .is_function, .is_type, .is_variable, .is_field, .is_enum, .is_parameter, .is_fault }, "Attaches a compile-time key-value tag." },

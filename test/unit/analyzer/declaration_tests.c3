@@ -232,7 +232,7 @@ fn void typedef_declarations_parse()
 		typedef MyId2 @constinit = int;
 		typedef Bcd @constinit = inline int;
 		typedef IntAlign2 = int @align(2);
-		typedef Float4 = float[<4>] @simd;
+		typedef Float4 = float[<4:simd>];
 		typedef EnumSet (Printable) = uint;
 		typedef Option<Type> = Type*;
 	`;
@@ -271,7 +271,7 @@ fn void typedef_declarations_parse()
 	test::eq(float4.attributes.len, 0);
 	TypeExpr* float4_base = float4.base_type.get()!!.as(TypeExpr);
 	test::eq(float4_base.type_kind, TypeExprKind.TYPE_VECTOR);
-	test::eq(float4_base.array.simd.get()!!.as(AttributeDecl).attribute_kind, AttributeKind.SIMD);
+	assert(float4_base.array.simd);
 	test::eq(float4_base.array.len_expr.get()!!.kind, NodeKind.LITERAL_EXPR);
 
 	TypedefDecl* enum_set = mod.nodes[7].as(TypedefDecl);
@@ -1134,7 +1134,7 @@ fn void test_alias_of_simd_vector() @test
 {
 	String source_code = `
 		module test_alias_attrs;
-		alias Vec4 = int[<4>] @simd;
+		alias Vec4 = int[<4:simd>];
 	`;
 	AnalyzerContext* context = context::create(tmem);
 	bool success = context::process(context, source_code, "test_alias_attrs.c3");
@@ -1144,7 +1144,7 @@ fn void test_alias_of_simd_vector() @test
 	AliasDecl* ad = mod.nodes[1].as(AliasDecl);
 	test::eq(ad.attributes.len, 0);
 	TypeExpr* vec = ad.target.get()!!.as(TypeExpr);
-	test::eq(vec.array.simd.get()!!.as(AttributeDecl).attribute_kind, AttributeKind.SIMD);
+	assert(vec.array.simd);
 }
 
 fn void test_import_with_per_item_attributes() @test

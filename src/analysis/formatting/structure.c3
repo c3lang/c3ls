@@ -11,6 +11,7 @@ enum TokenRole : char
 	INIT_CLOSE,
 	POINTER_STAR,
 	UNARY_OP,
+	<* The `:` of a slice `[1:2]` or a SIMD vector `[<4:simd>]`. *>
 	SLICE_COLON,
 	GENERIC_OPEN,
 	GENERIC_CLOSE,
@@ -369,14 +370,24 @@ fn ChildVisitResult tag_syntax(Node* node, Node* parent, void* data) @local
 		case TYPE_EXPR:
 			TypeExpr* type = node.as(TypeExpr);
 			if (type.type_kind == TYPE_GENERIC) tag_generic_braces(tagger, tagger.index_at(type.generic.base.range.end));
+			if (type.type_kind == TYPE_VECTOR && type.array.simd)
+			{
+				if (try len = type.array.len_expr.get()) tagger.tag(tagger.index_at(len.range.end), COLON, SLICE_COLON);
+			}
 			Token[] tokens = tagger.lexer.tokens.array_view();
 			int depth = 0;
 			for (sz idx = tagger.index_at(node.range.start); idx < tokens.len && tokens[idx].start.before(node.range.end); idx++)
 			{
 				switch (tokens[idx].kind)
 				{
-					case LPAREN: depth++;
-					case RPAREN: depth--;
+					case LPAREN:
+					case LBRACE:
+					case LBRACKET:
+					case LVEC: depth++;
+					case RPAREN:
+					case RBRACE:
+					case RBRACKET:
+					case RVEC: depth--;
 					case ASTERISK: if (!depth) tagger.syntax.at(idx).role = POINTER_STAR;
 					default: break;
 				}

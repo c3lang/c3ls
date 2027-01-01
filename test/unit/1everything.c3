@@ -660,8 +660,8 @@ struct ReflectedEntity @reflect
 	int entity_id;
 }
 
-// SIMD storage attribute on vector typedef
-typedef SimdFloat4 = float[<4>] @simd;
+// SIMD vector typedef
+typedef SimdFloat4 = float[<4:simd>];
 
 // Compact and no-padding struct layout attributes
 struct CompactData @compact

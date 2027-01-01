@@ -147,32 +147,70 @@ fn void generic_params_rejected_on_methods_and_faults() @test
 	}
 }
 
-fn void simd_attribute_after_vector_type() @test
+fn void simd_vector_types() @test
 {
-	String src = "module t;\nconst N = 16;\nfn bool[<N>] @simd get() => {};\nstruct Vecs { int[<4>] v; int[<4>] @simd s; }\nfn void main()\n{\n\tbool[<N>] @simd b = get();\n\tVecs v;\n}\n";
+	String src = `module t;
+const LEN = 4;
+const WIDE = true;
+alias Plain = int[<4:simd>];
+alias Spaced = int[<4 : simd>];
+alias Named = int[<LEN:simd>];
+alias Product = int[<LEN * 2:simd>];
+alias Choice = int[<WIDE ? 8 : 4:simd>];
+alias PlainChoice = int[<WIDE ? 8 : 4>];
+alias Array = int[<4:simd>][2];
+alias Pointer = int[<4:simd>]*;
+alias OfPointers = int*[<2:simd>];
+typedef Aligned = int[<4:simd>] @align(32);
+typedef PlainAligned = int[<4>] @align(32);
+struct Vecs { int[<4:simd>] x; }
+macro int[<4:simd>] @make() => { 1, 2, 3, 4 };
+macro int[<4>] @plain() @const => { 1, 2, 3, 4 };
+macro int[<4>]? @maybe() => { 1, 2, 3, 4 };
+macro int[<4>] Vecs.@method(self) => { 1, 2, 3, 4 };
+macro int[<4>] int[<4>].@next(self) => self + 1;
+macro int[<4>].@first(self) => self[0];
+fn int[<4:simd>] add(int[<4:simd>] a, int[<4:simd>] b) => a + b;
+fn void main()
+{
+	int simd = 4;
+	int[<4:simd>] x = { simd, 1, 2, 3 };
+	Vecs v = { .x = add(x, @make()) };
+	int[<4>] plain = @plain().@next() + v.@method();
+	int[<4>]? maybe = @maybe();
+	int[<4:simd>]* ptr = (int[<4:simd>]*)&x;
+	sz size = int[<4:simd>]::size;
+}
+`;
 	Diag[] errs = diag_capture::errors_for(src);
-	assert(errs.len == 0, "%s", errs.len ? errs[0].message : "");
+	assert(errs.len == 0, "%s", errs);
 }
 
-fn void only_simd_attribute_after_vector_type() @test
+fn void deprecated_simd_attribute_still_parses() @test
+{
+	Diag[] errs = diag_capture::errors_for("module t;\nconst LEN = 16;\nfn bool[<LEN>] @simd get() => {};\nstruct Vecs { int[<4>] v; int[<4>] @simd s; }\nfn void main()\n{\n\tbool[<LEN>] @simd b = get();\n\tVecs v;\n}\n");
+	assert(errs.len == 0, "%s", errs);
+}
+
+fn void only_simd_after_a_vector_length() @test
 {
 	String[] sources = {
-		"module t;\nmacro int[<4>] @foo() => {};\n",
-		"module t;\nfn void main() { int[<4>] @align x; }\n",
+		"module t;\nalias Vec = int[<4:>];\n",
+		"module t;\nalias Vec = int[<4:foo>];\n",
+		"module t;\nalias Vec = int[<4:SIMD>];\n",
+		"module t;\nalias Vec = int[<4:@simd>];\n",
+		"module t;\nfn void main() { int[<4:foo>] x; }\n",
 		"module t;\nfn void main() { int[<*>] @simd x = { 1, 2 }; }\n",
 	};
-	String[] messages = {
-		"Only '@simd' is a valid attribute, found '@foo'.",
-		"Only '@simd' is a valid attribute, found '@align'.",
-		"The '@simd' attribute cannot be used on an inferred vector type.",
-	};
-	Location[] starts = { { 1, 15 }, { 1, 26 }, { 1, 26 } };
-	foreach (i, src : sources)
+	String wrong_word = "Expected 'simd' here.";
+	String[] messages = { wrong_word, wrong_word, wrong_word, wrong_word, wrong_word, "The '@simd' attribute cannot be used on an inferred vector type." };
+	Location[] starts = { { 1, 19 }, { 1, 19 }, { 1, 19 }, { 1, 19 }, { 1, 24 }, { 1, 26 } };
+	foreach (idx, src : sources)
 	{
 		Diag[] errs = diag_capture::errors_for(src);
-		assert(errs.len >= 1, "%s: no errors", src);
-		test::eq(errs[0].message, messages[i]);
-		test::eq(errs[0].range.start, starts[i]);
+		assert(errs.len == 1, "%s: %s", src, errs);
+		test::eq(errs[0].message, messages[idx]);
+		test::eq(errs[0].range.start, starts[idx]);
 	}
 }
 

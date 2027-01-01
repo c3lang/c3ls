@@ -914,7 +914,7 @@ fn bool receiver_fits(AnalyzerContext* context, Type* receiver, Type* target, bo
 {
 	if (receiver.generic_base() == target.generic_base()) return same_type(context, receiver, target, is_open: true);
 	if (receiver.kind != target.kind || (receiver.kind != TYPE_ARRAY && receiver.kind != TYPE_VECTOR)) return false;
-	if (receiver.len != "*" && receiver.len != target.len) return false;
+	if (receiver.len != "*" && (receiver.len != target.len || receiver.simd != target.simd)) return false;
 	return any_element || same_type(context, receiver.inner, target.inner);
 }
 
@@ -1183,7 +1183,7 @@ fn Member? find_member(AnalyzerContext* context, Type* type, String name, Source
 		// `v.x` is a single element, `v.xy` a new vector.
 		if (source.type.kind == TYPE_VECTOR && is_swizzle(name))
 		{
-			return { .owner = source.type, .builtin = name.len == 1 ? source.type.inner : context.lookup.vector_of(source.type.inner, len_text(name.len)) };
+			return { .owner = source.type, .builtin = name.len == 1 ? source.type.inner : context.lookup.vector_of(source.type.inner, len_text(name.len), source.type.simd) };
 		}
 		if (try property = ValueProperty::lookup_field(name, name))
 		{
@@ -2793,7 +2793,8 @@ fn Type* joined_type(AnalyzerContext* context, SourceFile* sf, Node* left, Node*
 
 <*
  The type both `left` and `right` implicitly convert to, or null. For two numbers it is the wider one, and for a scalar and
- a vector it is the vector. If `left_expr` or `right_expr` is a constant, it takes the type of the other side.
+ a vector it is the vector; a SIMD vector wins over a plain one. If `left_expr` or `right_expr` is a constant, it takes the
+ type of the other side.
  @param [&in] context
 *>
 fn Type* common_type(AnalyzerContext* context, SourceFile* sf, Type* left, Type* right, Node* left_expr = null, Node* right_expr = null)
@@ -2810,6 +2811,7 @@ fn Type* common_type(AnalyzerContext* context, SourceFile* sf, Type* left, Type*
 			if (same_type(context, from_left, from_right)) return from_left;
 			Type*? right_number = numeric(from_right);
 			if (try widest = wider(left_number, right_number)) return widest;
+			if (from_left.simd) return from_left;
 			if (from_right.kind == TYPE_VECTOR || (@ok(left_number) && is_constant(context, sf, left_expr))) return from_right;
 			if (from_left.kind == TYPE_VECTOR || (@ok(right_number) && is_constant(context, sf, right_expr))) return from_left;
 		}
@@ -3069,7 +3071,7 @@ fn Type* binary_type(AnalyzerContext* context, SourceFile* sf, BinaryExpr* be, L
 		case OP_VEC_EQ:
 			operand_type(context, sf, be.right, loc, may_fail);
 			Type* vec = flatten(context, operand_type(context, sf, be.left, loc, may_fail));
-			if (vec && vec.kind == TYPE_VECTOR) return lookup.vector_of(lookup.builtin(BOOL), vec.len);
+			if (vec && vec.kind == TYPE_VECTOR) return lookup.vector_of(lookup.builtin(BOOL), vec.len, vec.simd);
 			return lookup.builtin(BOOL);
 		case OP_ASSIGN:
 			operand_type(context, sf, be.right, loc, may_fail);

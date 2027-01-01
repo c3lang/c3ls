@@ -187,6 +187,8 @@ struct Type (Printable)
 	<* Instance of a generic type: its arguments. Function: its parameter types. *>
 	Type*[] args;
 	bool variadic;
+	<* A vector with the layout of C's: `int[<4:simd>]`. *>
+	bool simd;
 
 	Type* pointer_to;
 	Type* slice_of;

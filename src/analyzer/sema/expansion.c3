@@ -764,14 +764,14 @@ fn Type* builtin_type(AnalyzerContext* context, SourceFile* sf, CallExpr* call, 
 			if (element && element.kind != TYPE_VOID) return element;
 			return element && args.len() > 1 ? args[1].type : null;
 		case TRUTH:
-			return is_vector ? lookup.vector_of(lookup.builtin(BOOL), first.len) : lookup.builtin(BOOL);
+			return is_vector ? lookup.vector_of(lookup.builtin(BOOL), first.len, first.simd) : lookup.builtin(BOOL);
 		case PICKED:
 		case PICKED_OF_TWO:
 			sz lanes = args.len() - (builtin.result == PICKED ? 1 : 2);
-			return is_vector && lanes > 0 && !is_partial ? lookup.vector_of(element, len_text(lanes)) : null;
+			return is_vector && lanes > 0 && !is_partial ? lookup.vector_of(element, len_text(lanes), first.simd) : null;
 		case GATHERED:
 			Type* target = is_vector ? builtin_element(context, element) : null;
-			return target ? lookup.vector_of(target, first.len) : null;
+			return target ? lookup.vector_of(target, first.len, first.simd) : null;
 		case MASK:
 			return lookup.vector_of(lookup.builtin(BOOL), len_text(known_argument(context, &args, 1).as_index())) ?? null;
 		case MASK_BITS:
@@ -781,7 +781,7 @@ fn Type* builtin_type(AnalyzerContext* context, SourceFile* sf, CallExpr* call, 
 		case PRODUCT:
 			sz? rows = known_argument(context, &args, 2).as_index();
 			sz? cols = known_argument(context, &args, 4).as_index();
-			return is_vector ? lookup.vector_of(element, len_text(rows * cols)) ?? null : null;
+			return is_vector ? lookup.vector_of(element, len_text(rows * cols), first.simd) ?? null : null;
 		case UTF16:
 		case UTF32:
 			String? text = known_argument(context, &args, 0).as_string();

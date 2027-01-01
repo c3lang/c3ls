@@ -1253,21 +1253,20 @@ fn void test_definition_of_generic_param_in_global_and_interface()
 	}
 }
 
-fn void test_hover_on_simd_vector_attribute()
+fn void test_hover_on_simd_vector()
 {
 	LspProject proj;
 	proj.init(mem);
 	defer proj.free();
 
-	proj.workspace.process_file("/virtual/simd.c3", "module t;\ntypedef Float4 = float[<4>] @simd;\nfn int[<4>] @simd get() => {};\nstruct Vecs { int[<4>] @simd s; }\n");
+	proj.workspace.process_file("/virtual/simd.c3", "module t;\ntypedef Float4 = float[<4:simd>];\nfn float[<4:simd>] get() => {};\nstruct Vecs { float[<4:simd>] s; float[<4>] @simd old; }\n");
 	Uri doc_uri = uri::from_file_path(mem, "/virtual/simd.c3");
 	defer doc_uri.free();
 
-	LspPosition[] positions = { { 1, 29 }, { 2, 13 }, { 3, 24 } };
+	LspPosition[] positions = { { 1, 27 }, { 2, 12 }, { 3, 23 }, { 3, 46 } };
 	foreach (pos : positions)
 	{
-		String text = hover::hover(&proj, doc_uri, pos)!!;
-		assert(text.contains("Conforms vector type to C SIMD ABI."), "%s", text);
+		test::eq(hover::hover(&proj, doc_uri, pos)!!, "```c3\nfloat[<4:simd>]\n```\n\nC SIMD vector of `float`.");
 	}
 }
 
