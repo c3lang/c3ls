@@ -3179,6 +3179,28 @@ fn void test_attributes_c3c_accepts_there() @test
 	}
 }
 
+fn void test_attributes_of_each_kind_of_function() @test
+{
+	String[*] srcs = {
+		"module t;\nfn int once() @|inline => 1;\nfn void main()\n{\n\tint x = once();\n}\n",
+		"module t;\nmacro int once() @|const => 1;\nfn void main()\n{\n\tint x = once();\n}\n",
+		"module t;\ninterface Ix\n{\n\tfn void run() @|optional;\n}\n",
+		"module t;\nalias Cb = fn void();\nfn void main()\n{\n\tCb call = fn void() @|inline {};\n\tcall();\n}\n",
+	};
+	String[][*] accepted = {
+		{ "@align", "@allow_deprecated", "@asmname", "@benchmark", "@builtin", "@callconv", "@cname", "@cpufeat", "@cputarget", "@deprecated", "@dynamic", "@export", "@feat", "@finalizer", "@format", "@inline", "@init", "@interrupt", "@link", "@local", "@maydiscard", "@naked", "@noanalysis", "@nodiscard", "@noinline", "@noredzone", "@noreturn", "@nosanitize", "@nostackprobe", "@nostackprotector", "@nostrip", "@operator", "@operator_r", "@operator_s", "@private", "@public", "@reflect", "@section", "@stackprobe", "@stackprotector", "@tag", "@test", "@unused", "@used", "@wasm", "@weak", "@weaklink", "@winmain" },
+		{ "@builtin", "@const", "@deprecated", "@feat", "@format", "@link", "@local", "@maydiscard", "@noanalysis", "@nodiscard", "@noreturn", "@operator", "@operator_r", "@operator_s", "@private", "@public", "@safemacro", "@tag", "@unused", "@used", "@weak" },
+		{ "@builtin", "@callconv", "@deprecated", "@feat", "@if", "@local", "@maydiscard", "@nodiscard", "@noreturn", "@optional", "@private", "@public", "@tag", "@unused", "@used", "@weak" },
+		{ "@align", "@allow_deprecated", "@asmname", "@benchmark", "@callconv", "@cname", "@deprecated", "@dynamic", "@export", "@finalizer", "@format", "@inline", "@init", "@interrupt", "@link", "@maydiscard", "@naked", "@noanalysis", "@nodiscard", "@noinline", "@noredzone", "@noreturn", "@nosanitize", "@nostackprobe", "@nostackprotector", "@nostrip", "@reflect", "@section", "@stackprobe", "@stackprotector", "@tag", "@test", "@unused", "@used", "@wasm", "@weaklink" },
+	};
+	foreach (idx, src : srcs)
+	{
+		List{String} labels = bitstruct_hover_completion_test::labels_at(src);
+		foreach (name : accepted[idx]) assert(labels.contains(name), "%s missing in %s", name, src);
+		assert(labels.len() == accepted[idx].len, "%s: %s", src, labels);
+	}
+}
+
 fn void test_if_attribute_only_where_not_deprecated() @test
 {
 	// c3c deprecates `@if` on top-level declarations that are not generic.

@@ -20,6 +20,9 @@ enum AttributeTargetKind : char
 	NONE,
 	ANY,
 	FUNCTION,
+	MACRO,
+	INTERFACE_METHOD,
+	LAMBDA,
 	TYPE,
 	VARIABLE,
 	FIELD,
@@ -422,6 +425,12 @@ fn bool is_matching_target(AttributeTargetMask mask, AttributeTargetKind target)
 			return true;
 		case FUNCTION:
 			return mask.is_function;
+		case MACRO:
+			return mask.is_macro;
+		case INTERFACE_METHOD:
+			return mask.is_interface_method;
+		case LAMBDA:
+			return mask.is_lambda;
 		case TYPE:
 			return mask.is_type;
 		case VARIABLE:
@@ -586,7 +595,7 @@ fn void provide_builtin_attributes_for_target(Context* ctx, List{CompletionItem}
 			}
 			else if (top.kind == INTERFACE_DECL)
 			{
-				if_allowed = target == FUNCTION;
+				if_allowed = target == INTERFACE_METHOD;
 			}
 			else
 			{
@@ -1955,9 +1964,11 @@ fn AttributeTargetKind attribute_target(Context* ctx) @local
 	switch (owner.kind)
 	{
 		case FN_DECL:
+			return attr >= 2 && stack[attr - 2].kind == INTERFACE_DECL ? INTERFACE_METHOD : FUNCTION;
 		case MACRO_DECL:
+			return MACRO;
 		case LAMBDA_EXPR:
-			return FUNCTION;
+			return LAMBDA;
 		case STRUCT_DECL:
 		case TYPEDEF_DECL:
 		case ALIAS_DECL:
