@@ -47,7 +47,7 @@ fn void emit_typedefs(DString* sb, CTranslationUnit* tu) @local
 			sb.appendf("struct %s @align(%d)\n{\n\t%s[%s] elements;\n}\n", td.c3_name, tu.layout_of(td.type).alignment, td.type.inner, td.type.len);
 			continue;
 		}
-		sb.appendf(td.is_simd ? "typedef %s = %s @simd;\n" : "alias %s = %s;\n", td.c3_name, td.type);
+		sb.appendf(td.type.simd ? "typedef %s = %s;\n" : "alias %s = %s;\n", td.c3_name, td.type);
 	}
 	sb.append_char('\n');
 }
@@ -344,7 +344,7 @@ fn void emit_structs(DString* sb, CTranslationUnit* tu) @local
 		TypeLayout layout = tu.type_layouts.get(stored.c3_name) ?? {};
 		if (stored.is_vector)
 		{
-			sb.appendf("typedef %s = char[<%d>] @simd;\n\n", stored.c3_name, layout.size);
+			sb.appendf("typedef %s = char[<%d:simd>];\n\n", stored.c3_name, layout.size);
 			continue;
 		}
 		sb.appendf("struct %s @align(%d)\n{\n\tchar[%d] bytes;\n}\n\n", stored.c3_name, layout.alignment, layout.size);

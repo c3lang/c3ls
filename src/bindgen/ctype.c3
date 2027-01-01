@@ -190,7 +190,7 @@ fn String c_type_name(String[] words) @local
 
 <*
  Length of the SIMD vector an `__attribute__` argument declares. Clang lays out N elements as the next power
- of two, as OpenCL's `cl_float3` does with `cl_float4`, so the length is rounded up to match C3's @simd vectors.
+ of two, as OpenCL's `cl_float3` does with `cl_float4`, so the length is rounded up to match C3's SIMD vectors.
 *>
 fn sz? vector_length(String attribute) @local
 {

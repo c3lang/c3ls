@@ -141,7 +141,6 @@ struct CTypedef
 	String c_name;
 	String c3_name;
 	Type* type;
-	bool is_simd;
 }
 
 <*
@@ -289,8 +288,7 @@ fn Type* CTranslationUnit.simd_type(&self, Type* element, String length)
 		self.typedefs.push({
 			.c_name = type.name,
 			.c3_name = type.name,
-			.type = self.types.vector_of(element, length),
-			.is_simd = true
+			.type = self.types.vector_of(element, length, simd: true)
 		});
 	}
 	return type;

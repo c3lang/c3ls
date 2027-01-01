@@ -596,7 +596,7 @@ fn void test_vector_attribute_ast_and_fallback_parsing()
 	String code = bindgen::emit_c3_bindings(tmem, &tu, opts);
 
 	assert(code.contains("alias V4sf = SimdFloatx4;"), "%s", code);
-	assert(code.contains("typedef SimdFloatx4 = float[<4>] @simd;"), "%s", code);
+	assert(code.contains("typedef SimdFloatx4 = float[<4:simd>];"), "%s", code);
 	assert(!code.contains(")))"), "%s", code);
 }
 
@@ -2687,9 +2687,9 @@ __m128 scale(__m128 v, float k);
 
 	String code = bindgen::emit_c3_bindings(tmem, &parsed, opts);
 
-	assert(code.contains("typedef SimdFloatx4 = float[<4>] @simd;\n"), "%s", code);
-	assert(code.contains("typedef SimdFloatx2 = float[<2>] @simd;\n"), "%s", code);
-	assert(code.contains("typedef SimdInt128x2 = int128[<2>] @simd;\n"), "%s", code);
+	assert(code.contains("typedef SimdFloatx4 = float[<4:simd>];\n"), "%s", code);
+	assert(code.contains("typedef SimdFloatx2 = float[<2:simd>];\n"), "%s", code);
+	assert(code.contains("typedef SimdInt128x2 = int128[<2:simd>];\n"), "%s", code);
 	assert(code.contains("alias M128_t = SimdFloatx4;\n"), "%s", code);
 	assert(code.contains("alias Float4 = SimdFloatx4;\n"), "%s", code);
 	assert(code.contains("alias I128x2 = SimdInt128x2;\n"), "%s", code);
@@ -2801,7 +2801,7 @@ fn void test_types_without_a_c3_one_are_stored()
 	foreach (triple : (String[]) { "aarch64-unknown-linux-gnu", "riscv64-unknown-linux-gnu", "x86_64-linux-android" })
 	{
 		code = bindings_of_header("c3_ls_quad", "struct wide { long double value; }; long double by_value(struct wide w); typedef long double (*wide_fn)(int);\n", triple)!!;
-		assert(code.contains("typedef CLongDouble = char[<16>] @simd;"), "%s", code);
+		assert(code.contains("typedef CLongDouble = char[<16:simd>];"), "%s", code);
 		assert(code.contains("extern fn CLongDouble by_value(Wide w)"), "%s", code);
 		assert(code.contains("alias WideFn = fn CLongDouble(int);"), "%s", code);
 	}
@@ -3076,7 +3076,7 @@ fn void test_typedefs_of_float128_are_stored()
 	if (!clang_available()) return;
 	String header = "typedef _Complex float __cfloat128 __attribute__((__mode__(__TC__)));\ntypedef __float128 _Float128;\n";
 	String code = bindings_of_header("c3_ls_same_name", header, "x86_64-pc-linux-gnu")!!;
-	assert(code.contains("typedef CFloat128 = char[<16>] @simd;"), "%s", code);
+	assert(code.contains("typedef CFloat128 = char[<16:simd>];"), "%s", code);
 	assert(code.contains("alias Float128 = CFloat128;"), "%s", code);
 	assert(code.contains("alias Cfloat128 = CFloat128[2];"), "%s", code);
 }
@@ -3375,7 +3375,7 @@ void use(struct holder *held, largest *vector);
 tile load(void);
 `)!!;
 	assert(code.contains("struct SimdIntx256 @align(1024)\n{\n\tint[256] elements;\n}"), "%s", code);
-	assert(code.contains("typedef SimdIntx128 = int[<128>] @simd;"), "%s", code);
+	assert(code.contains("typedef SimdIntx128 = int[<128:simd>];"), "%s", code);
 	assert(code.contains("fn void use(Holder* held, Largest* vector)"), "%s", code);
 	assert(!code.contains("extern fn Tile load"), "%s", code);
 }
